@@ -59,7 +59,7 @@ open class BaseActivity : AppCompatActivity() {
         AppCompatDelegate.setCompatVectorFromResourcesEnabled(true)
         super.onCreate(bundle)
         // Disable only the system's recent-task snapshot; in-app screenshots remain available.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             setRecentsScreenshotEnabled(false)
         }
         g.aw(this)
@@ -313,6 +313,9 @@ open class BaseActivity : AppCompatActivity() {
     }
 
     fun bD() {
+        if (isFinishing || isDestroyed) {
+            return
+        }
         if (lockDialog?.isShowing == true) {
             return
         }
@@ -320,6 +323,8 @@ open class BaseActivity : AppCompatActivity() {
         if (pin.isNullOrBlank()) {
             return
         }
+        // Explicit PIN confirmation also remains required if this Activity is recreated.
+        unlockedPin = null
         try {
             val dialog = createComposePopupDialog()
             lockDialog = dialog
@@ -329,7 +334,10 @@ open class BaseActivity : AppCompatActivity() {
                 dialog.createDialogComposeView {
                     LockDialogContent(
                         pin = pin,
-                        onUnlock = { dialog.dismiss() },
+                        onUnlock = {
+                            unlockedPin = pin
+                            dialog.dismiss()
+                        },
                     )
                 }
             )
@@ -344,6 +352,10 @@ open class BaseActivity : AppCompatActivity() {
             )
         } catch (e: Exception) {
             e.printStackTrace()
+            // A failed lock window must not leave the protected screen accessible.
+            lockDialog?.dismiss()
+            lockDialog = null
+            finish()
         }
     }
 
@@ -436,19 +448,36 @@ open class BaseActivity : AppCompatActivity() {
         super.onStop()
     }
 
+    override fun onDestroy() {
+        lockDialog?.dismiss()
+        lockDialog = null
+        super.onDestroy()
+    }
+
     // androidx.fragment.app.FragmentActivity, android.app.Activity
     override fun onResume() {
         super.onResume()
         g.ar(this)
-        val shouldLock = MyApplication.bx().consumeLockOnNextResume()
-        if (this !is LoginActivity && this !is PopupActivity &&
-            shouldLock && !e.y(this).isNullOrBlank()) {
+        // Entry screens do not consume the lock request needed by the next protected screen.
+        if (this is LoginActivity || this is SplashActivity || isFinishing) {
+            return
+        }
+        if (MyApplication.bx().consumeLockOnNextResume()) {
+            unlockedPin = null
+        }
+        val pin = e.y(this)
+        if (pin.isNullOrBlank()) {
+            unlockedPin = null
+        } else if (unlockedPin != pin) {
             bD()
         }
     }
 
     companion object {
         const val TAG: String = "BaseActivity"
+
+        // Deliberately not saved: restoring a task in a new process requires the PIN again.
+        private var unlockedPin: String? = null
 
         init {
             AppCompatDelegate.setCompatVectorFromResourcesEnabled(true)

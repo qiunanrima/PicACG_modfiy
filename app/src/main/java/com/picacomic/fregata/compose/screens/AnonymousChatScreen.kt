@@ -81,11 +81,11 @@ fun AnonymousChatScreen(
     }
     var showExitDialog by remember { mutableStateOf(false) }
 
-    LaunchedEffect(screenViewModel) {
-        if (!inPreview) {
-            screenViewModel?.start()
-        }
-    }
+    ChatSessionLifecycleEffect(
+        session = screenViewModel,
+        onStart = { screenViewModel?.start() },
+        onLeave = { screenViewModel?.leavePage() },
+    )
 
     LaunchedEffect(screenViewModel?.errorEvent) {
         val vm = screenViewModel ?: return@LaunchedEffect

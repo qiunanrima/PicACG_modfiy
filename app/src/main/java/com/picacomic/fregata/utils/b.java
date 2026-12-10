@@ -100,18 +100,20 @@ public class b {
     }
 
     public static boolean a(DownloadComicPageObject downloadComicPageObject) {
-        if (downloadComicPageObject == null || downloadComicPageObject.getComicId() == null || downloadComicPageObject.getComicPageId() == null) {
-            return false;
-        }
-        if (az(downloadComicPageObject.getComicId(), downloadComicPageObject.getComicPageId()) != null) {
+        synchronized (ComicDownloadState.LOCK) {
+            if (downloadComicPageObject == null || downloadComicPageObject.getComicId() == null || downloadComicPageObject.getComicPageId() == null) {
+                return false;
+            }
             DownloadComicPageObject downloadComicPageObjectAz = az(downloadComicPageObject.getComicId(), downloadComicPageObject.getComicPageId());
-            downloadComicPageObjectAz.updateWithDownloadComicPageObject(downloadComicPageObject);
-            downloadComicPageObjectAz.save();
-            f.E(TAG, "Update Page: " + downloadComicPageObject);
+            if (downloadComicPageObjectAz != null) {
+                downloadComicPageObjectAz.updateWithDownloadComicPageObject(downloadComicPageObject);
+                downloadComicPageObjectAz.save();
+                f.E(TAG, "Update Page: " + downloadComicPageObject);
+                return true;
+            }
+            downloadComicPageObject.save();
+            f.E(TAG, "Save Page: " + downloadComicPageObject);
             return true;
         }
-        downloadComicPageObject.save();
-        f.E(TAG, "Save Page: " + downloadComicPageObject);
-        return true;
     }
 }

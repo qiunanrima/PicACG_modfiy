@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.util.Log;
 import com.google.gson.Gson;
+import com.google.gson.JsonParseException;
 import com.picacomic.fregata.a_pkg.g;
 import com.picacomic.fregata.activities.LoginActivity;
 import com.picacomic.fregata.objects.NetworkErrorObject;
@@ -170,138 +171,63 @@ public class c {
     }
 
     public NetworkErrorObject av(String str) {
-        if (str != null) {
-            return (NetworkErrorObject) new Gson().fromJson(str, NetworkErrorObject.class);
+        if (str != null && !str.trim().isEmpty()) {
+            try {
+                return new Gson().fromJson(str, NetworkErrorObject.class);
+            } catch (JsonParseException ignored) {
+                // Gateways may return HTML or another JSON shape instead of an API error.
+            }
         }
         return null;
     }
 
-    /* JADX WARN: Failed to restore switch over string. Please report as a decompilation issue */
     public void dN() {
         if (this.code != 200 && this.tb != null) {
             String error = this.tb.getError();
-            byte b = -1;
-            int iHashCode = error.hashCode();
-            if (iHashCode != 1507425) {
-                if (iHashCode != 1507454) {
-                    if (iHashCode != 1507458) {
-                        if (iHashCode != 1507463) {
-                            if (iHashCode != 1507494) {
-                                switch (iHashCode) {
-                                    case 1507427:
-                                        if (error.equals("1004")) {
-                                            b = 1;
-                                        }
-                                        break;
-                                    case 1507428:
-                                        if (error.equals("1005")) {
-                                            b = 2;
-                                        }
-                                        break;
-                                    case 1507429:
-                                        if (error.equals("1006")) {
-                                            b = 3;
-                                        }
-                                        break;
-                                    case 1507430:
-                                        if (error.equals("1007")) {
-                                            b = 4;
-                                        }
-                                        break;
-                                    case 1507431:
-                                        if (error.equals("1008")) {
-                                            b = 5;
-                                        }
-                                        break;
-                                    case 1507432:
-                                        if (error.equals("1009")) {
-                                            b = 6;
-                                        }
-                                        break;
-                                    default:
-                                        switch (iHashCode) {
-                                            case 1507488:
-                                                if (error.equals("1023")) {
-                                                    b = 9;
-                                                }
-                                                break;
-                                            case 1507489:
-                                                if (error.equals("1024")) {
-                                                    b = 11;
-                                                }
-                                                break;
-                                            case 1507490:
-                                                if (error.equals("1025")) {
-                                                    b = 12;
-                                                }
-                                                break;
-                                            case 1507491:
-                                                if (error.equals("1026")) {
-                                                    b = 13;
-                                                }
-                                                break;
-                                        }
-                                        break;
-                                }
-                            } else if (error.equals("1029")) {
-                                b = 14;
-                            }
-                        } else if (error.equals("1019")) {
-                            b = 10;
-                        }
-                    } else if (error.equals("1014")) {
-                        b = 8;
-                    }
-                } else if (error.equals("1010")) {
-                    b = 7;
-                }
-            } else if (error.equals("1002")) {
-                b = 0;
-            }
-            switch (b) {
-                case 0:
+            switch (error == null ? "" : error) {
+                case "1002":
                     a(this.td);
                     break;
-                case 1:
+                case "1004":
                     a(this.te);
                     break;
-                case 2:
+                case "1005":
                     a(this.tf);
                     break;
-                case 3:
+                case "1006":
                     a(this.tg);
                     break;
-                case 4:
+                case "1007":
                     a(this.th);
                     break;
-                case 5:
+                case "1008":
                     a(this.ti);
                     break;
-                case 6:
+                case "1009":
                     a(this.tj);
                     break;
-                case 7:
+                case "1010":
                     a(this.tk);
                     break;
-                case 8:
+                case "1014":
                     a(this.tl);
                     break;
-                case 9:
+                case "1023":
                     a(this.tn);
                     break;
-                case 10:
+                case "1019":
                     a(this.tm);
                     break;
-                case 11:
+                case "1024":
                     a(this.tp);
                     break;
-                case 12:
+                case "1025":
                     a(this.tq);
                     break;
-                case 13:
+                case "1026":
                     a(this.tr);
                     break;
-                case 14:
+                case "1029":
                     a(this.ts);
                     break;
                 default:

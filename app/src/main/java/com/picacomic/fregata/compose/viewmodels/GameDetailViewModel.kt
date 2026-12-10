@@ -94,11 +94,7 @@ class GameDetailViewModel(application: Application) : AndroidViewModel(applicati
                     gameDetail = detail
                     val allShots = detail?.screenshots ?: emptyList()
                     bannerScreenshot = allShots.firstOrNull()
-                    screenshots = if (allShots.size > 1) {
-                        allShots.drop(1)
-                    } else {
-                        emptyList()
-                    }
+                    screenshots = allShots.toList()
                 } else {
                     emitHttpError(response.code(), safeErrorBody(response))
                 }

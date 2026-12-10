@@ -32,6 +32,7 @@ val DefaultModelEqualityDelegate = object : EqualityDelegate {
             self.placeholderMemoryCacheKey == other.placeholderMemoryCacheKey &&
             self.memoryCacheKey == other.memoryCacheKey &&
             self.diskCacheKey == other.diskCacheKey &&
+            self.skipNetworkIfDiskCacheExists == other.skipNetworkIfDiskCacheExists &&
             self.bitmapConfig == other.bitmapConfig &&
             self.colorSpace == other.colorSpace &&
             self.transformations == other.transformations &&
@@ -59,6 +60,7 @@ val DefaultModelEqualityDelegate = object : EqualityDelegate {
         result = 31 * result + self.placeholderMemoryCacheKey.hashCode()
         result = 31 * result + self.memoryCacheKey.hashCode()
         result = 31 * result + self.diskCacheKey.hashCode()
+        result = 31 * result + self.skipNetworkIfDiskCacheExists.hashCode()
         result = 31 * result + self.bitmapConfig.hashCode()
         result = 31 * result + self.colorSpace.hashCode()
         result = 31 * result + self.transformations.hashCode()

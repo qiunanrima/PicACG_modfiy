@@ -8,7 +8,7 @@ import okio.FileSystem
 import okio.Path
 
 internal class RealDiskCache(
-    override val maxSize: Long,
+    maxSize: Long,
     override val directory: Path,
     override val fileSystem: FileSystem,
     cleanupDispatcher: CoroutineDispatcher
@@ -24,6 +24,10 @@ internal class RealDiskCache(
     )
 
     override val size get() = cache.size()
+
+    override val maxSize get() = cache.maxSize()
+
+    override fun updateMaxSize(maxSize: Long) = cache.updateMaxSize(maxSize)
 
     override fun openSnapshot(key: String): Snapshot? {
         return cache[key.hash()]?.let(::RealSnapshot)

@@ -86,7 +86,7 @@ internal class DiskLruCache(
     fileSystem: FileSystem,
     private val directory: Path,
     cleanupDispatcher: CoroutineDispatcher,
-    private val maxSize: Long,
+    private var maxSize: Long,
     private val appVersion: Int,
     private val valueCount: Int,
 ) : Closeable, Flushable {
@@ -181,6 +181,7 @@ internal class DiskLruCache(
                 readJournal()
                 processJournal()
                 initialized = true
+                if (size > maxSize) launchCleanup()
                 return
             } catch (_: IOException) {
                 // The journal is corrupt.
@@ -438,6 +439,19 @@ internal class DiskLruCache(
     fun size(): Long {
         initialize()
         return size
+    }
+
+    @Synchronized
+    fun maxSize(): Long = maxSize
+
+    /** Resize the existing cache; trimming preserves the normal reader/editor locking rules. */
+    @Synchronized
+    fun updateMaxSize(maxSize: Long) {
+        require(maxSize > 0L) { "maxSize <= 0" }
+        checkNotClosed()
+        if (this.maxSize == maxSize) return
+        this.maxSize = maxSize
+        if (initialized) launchCleanup()
     }
 
     @Synchronized

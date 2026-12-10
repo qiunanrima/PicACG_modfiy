@@ -534,24 +534,16 @@ class MainActivity : BaseActivity() {
                         }
 
                         composable(Screen.ComicList.route) { backStackEntry ->
+                            // Navigation already decodes route arguments once.
                             val category = backStackEntry.arguments?.getString("category")
-                                ?.let { Uri.decode(it) }
-                            val tags =
-                                backStackEntry.arguments?.getString("tags")?.let { Uri.decode(it) }
+                            val tags = backStackEntry.arguments?.getString("tags")
                             val creatorId = backStackEntry.arguments?.getString("creatorId")
-                                ?.let { Uri.decode(it) }
                             val creatorName = backStackEntry.arguments?.getString("creatorName")
-                                ?.let { Uri.decode(it) }
                             val author = backStackEntry.arguments?.getString("author")
-                                ?.let { Uri.decode(it) }
                             val keywords = backStackEntry.arguments?.getString("keywords")
-                                ?.let { Uri.decode(it) }
                             val finished = backStackEntry.arguments?.getString("finished")
-                                ?.let { Uri.decode(it) }
                             val sorting = backStackEntry.arguments?.getString("sorting")
-                                ?.let { Uri.decode(it) }
                             val translate = backStackEntry.arguments?.getString("translate")
-                                ?.let { Uri.decode(it) }
 
                             ComicListScreen(
                                 category = category,
@@ -611,10 +603,8 @@ class MainActivity : BaseActivity() {
 
                         composable(Screen.ComicDownload.route) { backStackEntry ->
                             val comicId = backStackEntry.arguments?.getString("comicId")
-                                ?.let { Uri.decode(it) }
                                 ?: ""
                             val title = backStackEntry.arguments?.getString("title")
-                                ?.let { Uri.decode(it) }
                             ComicDownloadScreen(
                                 comicId = comicId,
                                 title = title,
@@ -678,11 +668,8 @@ class MainActivity : BaseActivity() {
 
                         composable(Screen.Comment.route) { backStackEntry ->
                             val comicId = backStackEntry.arguments?.getString("comicId")
-                                ?.let { Uri.decode(it) }
                             val gameId = backStackEntry.arguments?.getString("gameId")
-                                ?.let { Uri.decode(it) }
                             val commentId = backStackEntry.arguments?.getString("commentId")
-                                ?.let { Uri.decode(it) }
                             CommentScreen(
                                 comicId = comicId,
                                 gameId = gameId,
@@ -698,12 +685,8 @@ class MainActivity : BaseActivity() {
                         }
 
                         composable(Screen.PicaApp.route) { backStackEntry ->
-                            val title = Uri.decode(
-                                backStackEntry.arguments?.getString("title") ?: ""
-                            )
-                            val link = Uri.decode(
-                                backStackEntry.arguments?.getString("link") ?: ""
-                            )
+                            val title = backStackEntry.arguments?.getString("title") ?: ""
+                            val link = backStackEntry.arguments?.getString("link") ?: ""
                             PicaAppScreen(
                                 title = title,
                                 link = link,
@@ -831,11 +814,6 @@ class MainActivity : BaseActivity() {
     private fun bH() {
         bX()
         g.av(this)
-
-        val strY = e.y(this)
-        if (!strY.isNullOrEmpty()) {
-            bD()
-        }
     }
 
     private fun bX() {

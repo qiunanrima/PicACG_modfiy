@@ -36,6 +36,8 @@
     <application
         android:name="com.picacomic.fregata.MyApplication"
         android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
         android:hardwareAccelerated="true"
         android:icon="@drawable/logo_round"
         android:label="@string/app_name"
@@ -50,7 +52,7 @@
             android:value="com_picacomic_fregata.db" />
         <meta-data
             android:name="VERSION"
-            android:value="3" />
+            android:value="4" />
         <meta-data
             android:name="QUERY_LOG"
             android:value="true" />

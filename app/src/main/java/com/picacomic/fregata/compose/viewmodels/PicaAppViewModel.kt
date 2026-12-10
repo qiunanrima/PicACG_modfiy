@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import com.picacomic.fregata.utils.e
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 class PicaAppViewModel(application: Application) : AndroidViewModel(application) {
     companion object {
@@ -32,16 +33,17 @@ class PicaAppViewModel(application: Application) : AndroidViewModel(application)
         initializedLink = inputLink
         title = inputTitle
 
-        if (inputLink.isBlank()) {
+        val url = inputLink.toHttpUrlOrNull()
+        if (url == null) {
             authenticatedLink = null
             invalidLinkEvent++
             return
         }
 
-        authenticatedLink = inputLink +
-            "?token=" +
-            e.z(appContext).orEmpty() +
-            "&secret=" +
-            SECRET
+        authenticatedLink = url.newBuilder()
+            .setQueryParameter("token", e.z(appContext).orEmpty())
+            .setQueryParameter("secret", SECRET)
+            .build()
+            .toString()
     }
 }

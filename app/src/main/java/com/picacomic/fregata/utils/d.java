@@ -1,6 +1,7 @@
 package com.picacomic.fregata.utils;
 
 import java.io.UnsupportedEncodingException;
+import java.util.Locale;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
@@ -20,7 +21,7 @@ public class d {
             e.printStackTrace();
             bytes = bArr;
         }
-        String lowerCase = str.toLowerCase();
+        String lowerCase = str.toLowerCase(Locale.ROOT);
         f.D(TAG, "RAW SIGNATURE = " + lowerCase);
         this.uo = a(lowerCase, bytes);
         return this.uo;

@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import static java.util.Arrays.asList;
 import static org.hamcrest.CoreMatchers.is;
 import static org.junit.Assert.assertThat;
+import static org.junit.Assert.assertNull;
 
 @RunWith(JUnit4.class)
 public class ByteArrayTest {
@@ -98,7 +99,7 @@ public class ByteArrayTest {
                 decoder.add((String)encodedPackets[0]);
                 decoder.add((byte[]) encodedPackets[1]);
                 decoder.destroy();
-                assertThat(decoder.reconstructor.buffers.size(), is(0));
+                assertNull(decoder.reconstructor);
             }
         });
     }

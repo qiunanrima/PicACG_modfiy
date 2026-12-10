@@ -58,6 +58,9 @@ class CommentViewModel(application: Application) : AndroidViewModel(application)
     var isLoading by mutableStateOf(false)
         private set
 
+    var loadFailed by mutableStateOf(false)
+        private set
+
     var loadingReplyIndex by mutableIntStateOf(-1)
         private set
 
@@ -126,11 +129,16 @@ class CommentViewModel(application: Application) : AndroidViewModel(application)
     private var rootCommentsCall: Call<*>? = null
     private var childCommentsCall: Call<GeneralResponse<CommentsResponse>>? = null
     private var postCommentCall: Call<GeneralResponse<PostCommentResponse>>? = null
-    private var likeCall: Call<GeneralResponse<ActionResponse>>? = null
+    private val likeCalls = mutableMapOf<String, Call<GeneralResponse<ActionResponse>>>()
     private var hideCall: Call<GeneralResponse<MessageResponse>>? = null
     private var reportCall: Call<GeneralResponse<MessageResponse>>? = null
     private var topCall: Call<GeneralResponse<CommentPostToTopResponse>>? = null
     private var dirtyCall: Call<GeneralResponse<UserProfileDirtyResponse>>? = null
+    private var generation = 0L
+    val contentGeneration: Long
+        get() = generation
+    private var failedRootRequest: Pair<Boolean, Int>? = null
+    private var loadingReplyCommentId: String? = null
 
     fun init(
         comicId: String? = null,
@@ -188,8 +196,8 @@ class CommentViewModel(application: Application) : AndroidViewModel(application)
             resolveAdminMode()
         }
 
-        currentPage = page.coerceAtLeast(1)
-        loadRootComments(reset = force || currentPage <= 1)
+        val targetPage = page.coerceAtLeast(1)
+        loadRootComments(reset = force || targetPage <= 1, targetPage = targetPage)
     }
 
     fun refresh() {
@@ -198,11 +206,16 @@ class CommentViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun jumpToPage(targetPage: Int) {
-        currentPage = targetPage.coerceAtLeast(1)
-        loadRootComments(reset = true)
+        loadRootComments(reset = true, targetPage = targetPage.coerceIn(1, totalPages.coerceAtLeast(1)))
+    }
+
+    fun retryComments() {
+        val (reset, targetPage) = failedRootRequest ?: return
+        loadRootComments(reset, targetPage)
     }
 
     fun submitComment(content: String) {
+        if (isPosting) return
         if (content.trim().length < 2) {
             emitMessageText("留言內容太短")
             return
@@ -259,7 +272,8 @@ class CommentViewModel(application: Application) : AndroidViewModel(application)
     fun loadReplies(index: Int, reset: Boolean = false) {
         val item = commentItems.getOrNull(index) ?: return
         val commentId = item.commentId ?: return
-        if (loadingReplyIndex == index) return
+        if (loadingReplyCommentId == commentId && !reset) return
+        val requestGeneration = generation
 
         val targetPage = if (reset) 1 else (item.currentPage + 1).coerceAtLeast(1)
         val context = getApplication<Application>()
@@ -267,6 +281,7 @@ class CommentViewModel(application: Application) : AndroidViewModel(application)
         val auth = e.z(context)
 
         loadingReplyIndex = index
+        loadingReplyCommentId = commentId
         childCommentsCall?.cancel()
         childCommentsCall = api.d(auth, commentId, targetPage)
         childCommentsCall?.enqueue(object : Callback<GeneralResponse<CommentsResponse>> {
@@ -274,17 +289,23 @@ class CommentViewModel(application: Application) : AndroidViewModel(application)
                 call: Call<GeneralResponse<CommentsResponse>>,
                 response: Response<GeneralResponse<CommentsResponse>>
             ) {
-                if (call.isCanceled) return
+                if (call.isCanceled || requestGeneration != generation || call !== childCommentsCall) return
                 if (response.code() == 200) {
                     val paging = response.body()?.data?.comments
+                    if (paging == null) {
+                        emitNetworkError()
+                        loadingReplyIndex = -1
+                        loadingReplyCommentId = null
+                        return
+                    }
                     val existing = if (reset) {
                         arrayListOf()
                     } else {
-                        item.arrayList ?: arrayListOf()
+                        ArrayList(commentItems.firstOrNull { it.commentId == commentId }?.arrayList.orEmpty())
                     }
                     paging?.docs?.forEach { existing.add(it) }
 
-                    updateRootItem(index) { root ->
+                    updateRootById(commentId) { root ->
                         root.arrayList = existing
                         root.currentPage = targetPage
                         root.totalPage = paging?.pages ?: root.totalPage
@@ -294,12 +315,14 @@ class CommentViewModel(application: Application) : AndroidViewModel(application)
                     emitHttpError(response.code(), safeErrorBody(response))
                 }
                 loadingReplyIndex = -1
+                loadingReplyCommentId = null
             }
 
             override fun onFailure(call: Call<GeneralResponse<CommentsResponse>>, t: Throwable) {
-                if (call.isCanceled) return
+                if (call.isCanceled || requestGeneration != generation || call !== childCommentsCall) return
                 emitNetworkError()
                 loadingReplyIndex = -1
+                loadingReplyCommentId = null
             }
         })
     }
@@ -317,12 +340,12 @@ class CommentViewModel(application: Application) : AndroidViewModel(application)
 
     fun toggleCommentLike(index: Int) {
         val item = commentItems.getOrNull(index) ?: return
-        toggleLike(commentId = item.commentId, isReply = false, rootIndex = index, replyIndex = -1)
+        sendLikeAction(item.commentId ?: return)
     }
 
     fun toggleReplyLike(rootIndex: Int, replyIndex: Int) {
         val reply = commentItems.getOrNull(rootIndex)?.arrayList?.getOrNull(replyIndex) ?: return
-        toggleLike(commentId = reply.commentId, isReply = true, rootIndex = rootIndex, replyIndex = replyIndex)
+        sendLikeAction(reply.commentId ?: return)
     }
 
     fun hideComment(index: Int) {
@@ -484,6 +507,7 @@ class CommentViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun ac(commentId: String) {
+        val requestGeneration = generation
         val context = getApplication<Application>()
         val api = d(context).dO()
         val auth = e.z(context)
@@ -495,7 +519,7 @@ class CommentViewModel(application: Application) : AndroidViewModel(application)
                 call: Call<GeneralResponse<CommentPostToTopResponse>>,
                 response: Response<GeneralResponse<CommentPostToTopResponse>>
             ) {
-                if (call.isCanceled) return
+                if (call.isCanceled || requestGeneration != generation || call !== topCall) return
                 if (response.code() == 200) {
                     b(commentId, response.body()?.data?.isTop == true)
                     emitMessageText("修改置頂成功！更新介面需重新進入。")
@@ -505,7 +529,7 @@ class CommentViewModel(application: Application) : AndroidViewModel(application)
             }
 
             override fun onFailure(call: Call<GeneralResponse<CommentPostToTopResponse>>, t: Throwable) {
-                if (call.isCanceled) return
+                if (call.isCanceled || requestGeneration != generation || call !== topCall) return
                 emitNetworkError()
             }
         })
@@ -519,23 +543,21 @@ class CommentViewModel(application: Application) : AndroidViewModel(application)
         applyTopState(commentId, top)
     }
 
-    private fun loadRootComments(reset: Boolean) {
-        if (isLoading) return
+    private fun loadRootComments(reset: Boolean, targetPage: Int = if (reset) 1 else currentPage + 1) {
+        if (isLoading && !reset) return
+        if (reset) invalidateRequests()
+        val requestGeneration = generation
         val context = getApplication<Application>()
         val api = d(context).dO()
         val auth = e.z(context)
 
-        if (reset) {
-            commentItems = emptyList()
-            topCommentCount = 0
-            hasMore = true
-        }
-
+        loadFailed = false
+        failedRootRequest = null
         isLoading = true
         when (mode) {
             MODE_PROFILE -> {
                 rootCommentsCall?.cancel()
-                rootCommentsCall = api.c(auth, currentPage)
+                rootCommentsCall = api.c(auth, targetPage)
                 @Suppress("UNCHECKED_CAST")
                 (rootCommentsCall as? Call<GeneralResponse<ProfileCommentsResponse>>)?.enqueue(
                     object : Callback<GeneralResponse<ProfileCommentsResponse>> {
@@ -543,14 +565,20 @@ class CommentViewModel(application: Application) : AndroidViewModel(application)
                             call: Call<GeneralResponse<ProfileCommentsResponse>>,
                             response: Response<GeneralResponse<ProfileCommentsResponse>>
                         ) {
-                            if (call.isCanceled) return
+                            if (call.isCanceled || requestGeneration != generation || call !== rootCommentsCall) return
                             if (response.code() == 200) {
                                 val paging = response.body()?.data?.comments
+                                if (paging == null) {
+                                    failRootRequest(reset, targetPage)
+                                    emitNetworkError()
+                                    isLoading = false
+                                    return
+                                }
                                 val docs = paging?.docs?.map {
                                     CommentWithReplyObject(it, profileUser?.toUserProfileObject())
                                 } ?: emptyList()
                                 commentItems = if (reset) docs else commentItems + docs
-                                currentPage = paging?.page ?: currentPage
+                                currentPage = paging?.page ?: targetPage
                                 totalPages = paging?.pages ?: 1
                                 hasMore = currentPage < totalPages
                                 if (reset) {
@@ -559,6 +587,7 @@ class CommentViewModel(application: Application) : AndroidViewModel(application)
                                     displayFloorCount = total - (limit * (currentPage - 1))
                                 }
                             } else {
+                                failRootRequest(reset, targetPage)
                                 emitHttpError(response.code(), safeErrorBody(response))
                             }
                             isLoading = false
@@ -568,7 +597,8 @@ class CommentViewModel(application: Application) : AndroidViewModel(application)
                             call: Call<GeneralResponse<ProfileCommentsResponse>>,
                             t: Throwable
                         ) {
-                            if (call.isCanceled) return
+                            if (call.isCanceled || requestGeneration != generation || call !== rootCommentsCall) return
+                            failRootRequest(reset, targetPage)
                             emitNetworkError()
                             isLoading = false
                         }
@@ -578,9 +608,9 @@ class CommentViewModel(application: Application) : AndroidViewModel(application)
 
             else -> {
                 val call = when {
-                    mode == MODE_GAME && !gameId.isNullOrBlank() -> api.f(auth, gameId!!, currentPage)
-                    mode == MODE_THREAD && !threadCommentId.isNullOrBlank() -> api.d(auth, threadCommentId!!, currentPage)
-                    else -> api.c(auth, comicId.orEmpty(), currentPage)
+                    mode == MODE_GAME && !gameId.isNullOrBlank() -> api.f(auth, gameId!!, targetPage)
+                    mode == MODE_THREAD && !threadCommentId.isNullOrBlank() -> api.d(auth, threadCommentId!!, targetPage)
+                    else -> api.c(auth, comicId.orEmpty(), targetPage)
                 }
                 rootCommentsCall?.cancel()
                 rootCommentsCall = call
@@ -589,14 +619,20 @@ class CommentViewModel(application: Application) : AndroidViewModel(application)
                         call: Call<GeneralResponse<CommentsResponse>>,
                         response: Response<GeneralResponse<CommentsResponse>>
                     ) {
-                        if (call.isCanceled) return
+                        if (call.isCanceled || requestGeneration != generation || call !== rootCommentsCall) return
                         if (response.code() == 200) {
                             val data = response.body()?.data
                             val paging = data?.comments
+                            if (paging == null) {
+                                failRootRequest(reset, targetPage)
+                                emitNetworkError()
+                                isLoading = false
+                                return
+                            }
                             val docs = paging?.docs?.map { CommentWithReplyObject(it) } ?: emptyList()
                             val merged = if (reset) {
                                 val initial = ArrayList<CommentWithReplyObject>()
-                                val top = if (mode != MODE_THREAD && currentPage == 1) {
+                                val top = if (mode != MODE_THREAD && targetPage == 1) {
                                     data?.topComments?.map { CommentWithReplyObject(it).apply { isTop = true } }
                                         ?: emptyList()
                                 } else {
@@ -610,7 +646,7 @@ class CommentViewModel(application: Application) : AndroidViewModel(application)
                                 ArrayList<CommentWithReplyObject>(commentItems).apply { addAll(docs) }
                             }
                             commentItems = merged
-                            currentPage = paging?.page ?: currentPage
+                            currentPage = paging?.page ?: targetPage
                             totalPages = paging?.pages ?: 1
                             hasMore = currentPage < totalPages
                             if (reset) {
@@ -623,13 +659,15 @@ class CommentViewModel(application: Application) : AndroidViewModel(application)
                                 }
                             }
                         } else {
+                            failRootRequest(reset, targetPage)
                             emitHttpError(response.code(), safeErrorBody(response))
                         }
                         isLoading = false
                     }
 
                     override fun onFailure(call: Call<GeneralResponse<CommentsResponse>>, t: Throwable) {
-                        if (call.isCanceled) return
+                        if (call.isCanceled || requestGeneration != generation || call !== rootCommentsCall) return
+                        failRootRequest(reset, targetPage)
                         emitNetworkError()
                         isLoading = false
                     }
@@ -638,25 +676,36 @@ class CommentViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private fun failRootRequest(reset: Boolean, targetPage: Int) {
+        loadFailed = true
+        failedRootRequest = reset to targetPage
+    }
+
     private fun postRootComment(content: String) {
-        if (mode == MODE_PROFILE) return
+        if (mode == MODE_PROFILE || isPosting) return
+        val targetId = when (mode) {
+            MODE_THREAD -> threadCommentId
+            MODE_GAME -> gameId
+            else -> comicId
+        }?.takeIf { it.isNotBlank() } ?: return
+        val requestGeneration = generation
         val context = getApplication<Application>()
         val api = d(context).dO()
         val auth = e.z(context)
 
         isPosting = true
         postCommentCall?.cancel()
-        postCommentCall = if (mode == MODE_GAME && !gameId.isNullOrBlank()) {
-            api.c(auth, gameId!!, CommentBody(content))
-        } else {
-            api.a(auth, comicId.orEmpty(), CommentBody(content))
+        postCommentCall = when (mode) {
+            MODE_THREAD -> api.b(auth, targetId, CommentBody(content))
+            MODE_GAME -> api.c(auth, targetId, CommentBody(content))
+            else -> api.a(auth, targetId, CommentBody(content))
         }
         postCommentCall?.enqueue(object : Callback<GeneralResponse<PostCommentResponse>> {
             override fun onResponse(
                 call: Call<GeneralResponse<PostCommentResponse>>,
                 response: Response<GeneralResponse<PostCommentResponse>>
             ) {
-                if (call.isCanceled) return
+                if (call.isCanceled || requestGeneration != generation || call !== postCommentCall) return
                 if (response.code() == 200) {
                     cancelReplyMode()
                     submitSuccessEvent++
@@ -668,7 +717,7 @@ class CommentViewModel(application: Application) : AndroidViewModel(application)
             }
 
             override fun onFailure(call: Call<GeneralResponse<PostCommentResponse>>, t: Throwable) {
-                if (call.isCanceled) return
+                if (call.isCanceled || requestGeneration != generation || call !== postCommentCall) return
                 emitNetworkError()
                 isPosting = false
             }
@@ -676,9 +725,10 @@ class CommentViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun postReply(content: String) {
+        if (isPosting) return
         val parentId = replyingToCommentId ?: return
-        val rootIndex = replyingToIndex
-        if (rootIndex < 0) return
+        if (commentItems.none { it.commentId == parentId }) return
+        val requestGeneration = generation
 
         val context = getApplication<Application>()
         val api = d(context).dO()
@@ -692,9 +742,10 @@ class CommentViewModel(application: Application) : AndroidViewModel(application)
                 call: Call<GeneralResponse<PostCommentResponse>>,
                 response: Response<GeneralResponse<PostCommentResponse>>
             ) {
-                if (call.isCanceled) return
+                if (call.isCanceled || requestGeneration != generation || call !== postCommentCall) return
                 if (response.code() == 200) {
-                    loadReplies(rootIndex, reset = true)
+                    val rootIndex = commentItems.indexOfFirst { it.commentId == parentId }
+                    if (rootIndex >= 0) loadReplies(rootIndex, reset = true)
                     cancelReplyMode()
                     submitSuccessEvent++
                 } else {
@@ -704,74 +755,58 @@ class CommentViewModel(application: Application) : AndroidViewModel(application)
             }
 
             override fun onFailure(call: Call<GeneralResponse<PostCommentResponse>>, t: Throwable) {
-                if (call.isCanceled) return
+                if (call.isCanceled || requestGeneration != generation || call !== postCommentCall) return
                 emitNetworkError()
                 isPosting = false
             }
         })
     }
 
-    private fun toggleLike(
-        commentId: String?,
-        isReply: Boolean,
-        rootIndex: Int,
-        replyIndex: Int
-    ) {
-        val targetId = commentId ?: return
-        val context = getApplication<Application>()
-        val api = d(context).dO()
-        val auth = e.z(context)
-
-        if (isReply) {
-            updateReply(rootIndex, replyIndex) { reply ->
-                if (reply.isLiked) {
-                    reply.likesCount = (reply.likesCount - 1).coerceAtLeast(0)
-                    reply.isLiked = false
-                    emitMessage(R.string.alert_like_canceled)
-                } else {
-                    reply.likesCount += 1
-                    reply.isLiked = true
-                    emitMessage(R.string.alert_liked)
-                }
-            }
-        } else {
-            updateRootItem(rootIndex) { root ->
-                if (root.isLiked) {
-                    root.likesCount = (root.likesCount - 1).coerceAtLeast(0)
-                    root.isLiked = false
-                    emitMessage(R.string.alert_like_canceled)
-                } else {
-                    root.likesCount += 1
-                    root.isLiked = true
-                    emitMessage(R.string.alert_liked)
-                }
-            }
-        }
-
-        aa(targetId)
-    }
-
     private fun sendLikeAction(commentId: String) {
-        if (commentId.isBlank()) return
+        if (commentId.isBlank() || likeCalls.containsKey(commentId)) return
+        val requestGeneration = generation
         val context = getApplication<Application>()
         val api = d(context).dO()
         val auth = e.z(context)
 
-        likeCall?.cancel()
-        likeCall = api.v(auth, commentId)
-        likeCall?.enqueue(object : Callback<GeneralResponse<ActionResponse>> {
+        val request = api.v(auth, commentId)
+        likeCalls[commentId] = request
+        request.enqueue(object : Callback<GeneralResponse<ActionResponse>> {
             override fun onResponse(
                 call: Call<GeneralResponse<ActionResponse>>,
                 response: Response<GeneralResponse<ActionResponse>>
             ) {
-                if (call.isCanceled) return
-                if (response.code() != 200) {
+                if (call.isCanceled || requestGeneration != generation || likeCalls[commentId] !== call) return
+                likeCalls.remove(commentId)
+                if (response.code() == 200) {
+                    val liked = when (response.body()?.data?.action?.lowercase()) {
+                        "like" -> true
+                        "unlike" -> false
+                        else -> {
+                            emitNetworkError()
+                            return
+                        }
+                    }
+                    updateTargetById(commentId, rootBlock = { root ->
+                        if (root.isLiked != liked) {
+                            root.likesCount = (root.likesCount + if (liked) 1 else -1).coerceAtLeast(0)
+                        }
+                        root.isLiked = liked
+                    }, replyBlock = { reply ->
+                        if (reply.isLiked != liked) {
+                            reply.likesCount = (reply.likesCount + if (liked) 1 else -1).coerceAtLeast(0)
+                        }
+                        reply.isLiked = liked
+                    })
+                    emitMessage(if (liked) R.string.alert_liked else R.string.alert_like_canceled)
+                } else {
                     emitHttpError(response.code(), safeErrorBody(response))
                 }
             }
 
             override fun onFailure(call: Call<GeneralResponse<ActionResponse>>, t: Throwable) {
-                if (call.isCanceled) return
+                if (call.isCanceled || requestGeneration != generation || likeCalls[commentId] !== call) return
+                likeCalls.remove(commentId)
                 emitNetworkError()
             }
         })
@@ -779,6 +814,7 @@ class CommentViewModel(application: Application) : AndroidViewModel(application)
 
     private fun performHide(commentId: String?, rootIndex: Int, replyIndex: Int) {
         val targetId = commentId ?: return
+        val requestGeneration = generation
         val context = getApplication<Application>()
         val api = d(context).dO()
         val auth = e.z(context)
@@ -790,24 +826,16 @@ class CommentViewModel(application: Application) : AndroidViewModel(application)
                 call: Call<GeneralResponse<MessageResponse>>,
                 response: Response<GeneralResponse<MessageResponse>>
             ) {
-                if (call.isCanceled) return
+                if (call.isCanceled || requestGeneration != generation || call !== hideCall) return
                 if (response.code() == 200) {
                     val message = response.body()?.data?.message
-                    if (replyIndex >= 0) {
-                        updateReply(rootIndex, replyIndex) { reply ->
-                            reply.setHide(true)
-                            if (!message.isNullOrBlank()) {
-                                reply.content = message
-                            }
-                        }
-                    } else {
-                        updateRootItem(rootIndex) { root ->
-                            root.setHide(true)
-                            if (!message.isNullOrBlank()) {
-                                root.content = message
-                            }
-                        }
-                    }
+                    updateTargetById(targetId, rootBlock = { root ->
+                        root.setHide(true)
+                        if (!message.isNullOrBlank()) root.content = message
+                    }, replyBlock = { reply ->
+                        reply.setHide(true)
+                        if (!message.isNullOrBlank()) reply.content = message
+                    })
                     emitMessageText("隱藏留言成功！")
                 } else {
                     emitHttpError(response.code(), safeErrorBody(response))
@@ -815,7 +843,7 @@ class CommentViewModel(application: Application) : AndroidViewModel(application)
             }
 
             override fun onFailure(call: Call<GeneralResponse<MessageResponse>>, t: Throwable) {
-                if (call.isCanceled) return
+                if (call.isCanceled || requestGeneration != generation || call !== hideCall) return
                 emitNetworkError()
             }
         })
@@ -823,6 +851,7 @@ class CommentViewModel(application: Application) : AndroidViewModel(application)
 
     private fun performReport(commentId: String?, rootIndex: Int, replyIndex: Int) {
         val targetId = commentId ?: return
+        val requestGeneration = generation
         val context = getApplication<Application>()
         val api = d(context).dO()
         val auth = e.z(context)
@@ -834,24 +863,16 @@ class CommentViewModel(application: Application) : AndroidViewModel(application)
                 call: Call<GeneralResponse<MessageResponse>>,
                 response: Response<GeneralResponse<MessageResponse>>
             ) {
-                if (call.isCanceled) return
+                if (call.isCanceled || requestGeneration != generation || call !== reportCall) return
                 if (response.code() == 200) {
                     val message = response.body()?.data?.message
-                    if (replyIndex >= 0) {
-                        updateReply(rootIndex, replyIndex) { reply ->
-                            reply.setHide(true)
-                            if (!message.isNullOrBlank()) {
-                                reply.content = message
-                            }
-                        }
-                    } else {
-                        updateRootItem(rootIndex) { root ->
-                            root.setHide(true)
-                            if (!message.isNullOrBlank()) {
-                                root.content = message
-                            }
-                        }
-                    }
+                    updateTargetById(targetId, rootBlock = { root ->
+                        root.setHide(true)
+                        if (!message.isNullOrBlank()) root.content = message
+                    }, replyBlock = { reply ->
+                        reply.setHide(true)
+                        if (!message.isNullOrBlank()) reply.content = message
+                    })
                     emitMessageText("舉報留言成功！")
                 } else {
                     emitHttpError(response.code(), safeErrorBody(response))
@@ -859,13 +880,14 @@ class CommentViewModel(application: Application) : AndroidViewModel(application)
             }
 
             override fun onFailure(call: Call<GeneralResponse<MessageResponse>>, t: Throwable) {
-                if (call.isCanceled) return
+                if (call.isCanceled || requestGeneration != generation || call !== reportCall) return
                 emitNetworkError()
             }
         })
     }
 
     private fun toggleDirtyAvatar(userId: String) {
+        val requestGeneration = generation
         val context = getApplication<Application>()
         val api = d(context).dO()
         val auth = e.z(context)
@@ -877,7 +899,7 @@ class CommentViewModel(application: Application) : AndroidViewModel(application)
                 call: Call<GeneralResponse<UserProfileDirtyResponse>>,
                 response: Response<GeneralResponse<UserProfileDirtyResponse>>
             ) {
-                if (call.isCanceled) return
+                if (call.isCanceled || requestGeneration != generation || call !== dirtyCall) return
                 if (response.code() == 200) {
                     applyDirtyState(userId, response.body()?.data?.isDirty == true)
                     emitMessageText("修改污頭像成功！")
@@ -887,14 +909,14 @@ class CommentViewModel(application: Application) : AndroidViewModel(application)
             }
 
             override fun onFailure(call: Call<GeneralResponse<UserProfileDirtyResponse>>, t: Throwable) {
-                if (call.isCanceled) return
+                if (call.isCanceled || requestGeneration != generation || call !== dirtyCall) return
                 emitNetworkError()
             }
         })
     }
 
     private fun applyDirtyState(targetUserId: String, isDirty: Boolean) {
-        val updated = commentItems.toMutableList()
+        val updated = commentItems.map(::copyRoot)
         updated.forEach { root ->
             if (root.user?.userId == targetUserId) {
                 root.user?.character = if (isDirty) DIRTY_FRAME_URL else null
@@ -909,34 +931,51 @@ class CommentViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun applyTopState(targetCommentId: String, isTop: Boolean) {
-        val updated = commentItems.toMutableList()
-        updated.forEach { root ->
-            if (root.commentId == targetCommentId) {
-                root.isTop = isTop
+        updateRootById(targetCommentId) { it.isTop = isTop }
+    }
+
+    private fun updateRootById(commentId: String, block: (CommentWithReplyObject) -> Unit) {
+        commentItems = commentItems.map { root ->
+            if (root.commentId == commentId) copyRoot(root).apply(block) else root
+        }
+    }
+
+    private fun updateTargetById(
+        commentId: String,
+        rootBlock: (CommentWithReplyObject) -> Unit,
+        replyBlock: (CommentObject) -> Unit,
+    ) {
+        commentItems = commentItems.map { root ->
+            when {
+                root.commentId == commentId -> copyRoot(root).apply(rootBlock)
+                root.arrayList.orEmpty().any { it.commentId == commentId } -> copyRoot(root).apply {
+                    arrayList = ArrayList(root.arrayList.map { reply ->
+                        if (reply.commentId == commentId) copyReply(reply).apply(replyBlock) else reply
+                    })
+                }
+                else -> root
             }
         }
-        commentItems = updated
     }
 
-    private fun updateRootItem(index: Int, block: (CommentWithReplyObject) -> Unit) {
-        val updated = commentItems.toMutableList()
-        val item = updated.getOrNull(index) ?: return
-        block(item)
-        commentItems = updated
+    private fun copyRoot(item: CommentWithReplyObject) = CommentWithReplyObject(
+        item.commentId, item.content, item.user, item.comicId, item.gameId, item.title,
+        item.createdAt, item.likesCount, item.childsCount, item.isLiked, item.isHide, item.isTop,
+    ).apply {
+        currentPage = item.currentPage
+        totalPage = item.totalPage
+        arrayList = item.arrayList?.let { ArrayList(it) }
     }
 
-    private fun updateReply(rootIndex: Int, replyIndex: Int, block: (CommentObject) -> Unit) {
-        val updated = commentItems.toMutableList()
-        val root = updated.getOrNull(rootIndex) ?: return
-        val replies = root.arrayList ?: return
-        val reply = replies.getOrNull(replyIndex) ?: return
-        block(reply)
-        root.arrayList = ArrayList(replies)
-        commentItems = updated
-    }
+    private fun copyReply(item: CommentObject) = CommentObject(
+        item.commentId, item.content, item.user, item.comicId, item.gameId, item.createdAt,
+        item.likesCount, item.childsCount, item.isLiked, item.isHide, item.isTop,
+    )
 
     private fun resolveAdminMode() {
         adminMode = false
+        inputBarVisible = mode != MODE_PROFILE
+        toolbarVisible = mode != MODE_PROFILE
         val profileJson = e.B(getApplication<Application>())
         if (profileJson.isNullOrBlank()) return
 
@@ -949,8 +988,6 @@ class CommentViewModel(application: Application) : AndroidViewModel(application)
         } catch (_: Exception) {
         }
 
-        inputBarVisible = mode != MODE_PROFILE
-        toolbarVisible = mode != MODE_PROFILE
     }
 
     private fun UserBasicObject.toUserProfileObject(): UserProfileObject {
@@ -967,17 +1004,31 @@ class CommentViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun resetState() {
-        rootCommentsCall?.cancel()
-        childCommentsCall?.cancel()
-        postCommentCall?.cancel()
+        invalidateRequests()
         commentItems = emptyList()
         displayFloorCount = 0
         topCommentCount = 0
         currentPage = 1
         totalPages = 1
         hasMore = true
+    }
+
+    private fun invalidateRequests() {
+        generation++
+        rootCommentsCall?.cancel()
+        childCommentsCall?.cancel()
+        postCommentCall?.cancel()
+        likeCalls.values.forEach { it.cancel() }
+        likeCalls.clear()
+        hideCall?.cancel()
+        reportCall?.cancel()
+        topCall?.cancel()
+        dirtyCall?.cancel()
         isLoading = false
+        loadFailed = false
+        failedRootRequest = null
         loadingReplyIndex = -1
+        loadingReplyCommentId = null
         isPosting = false
         expandedCommentIndex = -1
         adminToolsIndex = -1
@@ -1017,14 +1068,7 @@ class CommentViewModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onCleared() {
-        rootCommentsCall?.cancel()
-        childCommentsCall?.cancel()
-        postCommentCall?.cancel()
-        likeCall?.cancel()
-        hideCall?.cancel()
-        reportCall?.cancel()
-        topCall?.cancel()
-        dirtyCall?.cancel()
+        invalidateRequests()
         super.onCleared()
     }
 

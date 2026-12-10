@@ -479,13 +479,27 @@ private fun ComicViewerPage(
             }
             val attempt = remember(imageSource) { mutableIntStateOf(0) }
             key(imageSource, attempt.intValue) {
+                val retryOnline = attempt.intValue > 0 && !offlineMode
+                val requestSource = if (retryOnline && imageSource is ComicPageImageSource.LocalFile) {
+                    page.media?.let { g.b(it) }?.takeIf { it.isNotBlank() }
+                        ?.let { ComicPageImageSource.RemoteUrl(it) } ?: imageSource
+                } else {
+                    imageSource
+                }
                 AsyncImage(
                     model = buildComicPageImageRequest(
                         context = context,
                         page = page,
-                        imageSource = imageSource,
+                        imageSource = requestSource,
                         offlineMode = offlineMode,
                     )
+                        .apply {
+                            if (retryOnline && requestSource is ComicPageImageSource.RemoteUrl) {
+                                skipNetworkIfDiskCacheExists(false)
+                                memoryCachePolicy(CachePolicy.WRITE_ONLY)
+                                diskCachePolicy(CachePolicy.WRITE_ONLY)
+                            }
+                        }
                         .placeholder(placeholderRes)
                         .error(placeholderRes)
                         .fallback(placeholderRes)

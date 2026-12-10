@@ -2,7 +2,6 @@ package com.picacomic.fregata.compose.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,7 +26,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,8 +54,6 @@ fun LockDialogContent(
     PicaComposeTheme {
         val focusRequesters = remember { List(4) { FocusRequester() } }
         val digits = remember { mutableStateListOf("", "", "", "") }
-        var titleClickCount by remember { mutableIntStateOf(0) }
-        var titleText by remember { mutableStateOf<String?>(null) }
         var hasError by remember { mutableStateOf(false) }
 
         LaunchedEffect(Unit) {
@@ -107,7 +103,7 @@ fun LockDialogContent(
                     }
 
                     Text(
-                        text = titleText ?: stringResource(R.string.lock_dialog_title),
+                        text = stringResource(R.string.lock_dialog_title),
                         color = if (hasError) {
                             MaterialTheme.colorScheme.error
                         } else {
@@ -115,18 +111,7 @@ fun LockDialogContent(
                         },
                         style = PicaExpressiveType.TitleEmphasized,
                         textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .padding(top = 18.dp)
-                            .clickable {
-                                if (titleClickCount > 30) {
-                                    onUnlock()
-                                    return@clickable
-                                }
-                                titleClickCount++
-                                if (30 - titleClickCount < 4) {
-                                    titleText = ((30 - titleClickCount) + 2).toString()
-                                }
-                            },
+                        modifier = Modifier.padding(top = 18.dp),
                     )
 
                     Row(

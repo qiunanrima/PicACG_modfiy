@@ -116,6 +116,16 @@ fun CommentScreen(
     var showJumpPageDialog by rememberSaveable(comicId, gameId, commentId) { mutableStateOf(false) }
     val previewState = if (inPreview) commentPreviewState(gameId != null) else null
 
+    fun actionFor(kind: CommentActionKind, rootIndex: Int, replyIndex: Int = -1): CommentAction? {
+        val vm = screenViewModel ?: return null
+        val root = vm.commentItems.getOrNull(rootIndex) ?: return null
+        val rootId = root.commentId ?: return null
+        val replyId = if (replyIndex >= 0) {
+            root.arrayList?.getOrNull(replyIndex)?.commentId ?: return null
+        } else null
+        return CommentAction(kind, rootId, replyId, vm.contentGeneration)
+    }
+
     LaunchedEffect(comicId, gameId, commentId) {
         if (!inPreview) {
             screenViewModel?.loadComments(comicId, gameId, commentId, page = 1, force = true)
@@ -151,7 +161,7 @@ fun CommentScreen(
         val vm = screenViewModel
         RememberListLoadMore(
             state = listState,
-            enabled = vm?.commentItems?.isNotEmpty() == true && !vm.isLoading && vm.hasMore,
+            enabled = vm?.commentItems?.isNotEmpty() == true && !vm.isLoading && !vm.loadFailed && vm.hasMore,
         ) {
             vm?.loadComments(comicId, gameId, commentId, page = vm.currentPage + 1)
         }
@@ -165,21 +175,29 @@ fun CommentScreen(
                 onDismiss = { pendingAction = null },
                 onConfirm = {
                     val vm = screenViewModel ?: return@CommentActionDialog
+                    pendingAction = null
+                    if (action.generation != vm.contentGeneration) return@CommentActionDialog
+                    val rootIndex = vm.commentItems.indexOfFirst { it.commentId == action.rootId }
+                    if (rootIndex < 0) return@CommentActionDialog
+                    val replyIndex = action.replyId?.let { id ->
+                        vm.commentItems[rootIndex].arrayList?.indexOfFirst { it.commentId == id }
+                    } ?: -1
+                    if (action.replyId != null && replyIndex < 0) return@CommentActionDialog
                     when (action.kind) {
                         CommentActionKind.Report -> {
-                            if (action.replyIndex >= 0) vm.j(action.rootIndex, action.replyIndex) else vm.V(action.rootIndex)
+                            if (replyIndex >= 0) vm.j(rootIndex, replyIndex) else vm.V(rootIndex)
                         }
                         CommentActionKind.Hide -> {
-                            if (action.replyIndex >= 0) vm.i(action.rootIndex, action.replyIndex) else vm.S(action.rootIndex)
+                            if (replyIndex >= 0) vm.i(rootIndex, replyIndex) else vm.S(rootIndex)
                         }
                         CommentActionKind.Dirty -> {
-                            if (action.replyIndex >= 0) {
-                                vm.toggleDirtyAvatarForReply(action.rootIndex, action.replyIndex)
+                            if (replyIndex >= 0) {
+                                vm.toggleDirtyAvatarForReply(rootIndex, replyIndex)
                             } else {
-                                vm.U(action.rootIndex)
+                                vm.U(rootIndex)
                             }
                         }
-                        CommentActionKind.Top -> vm.T(action.rootIndex)
+                        CommentActionKind.Top -> vm.T(rootIndex)
                     }
                     pendingAction = null
                 }
@@ -284,6 +302,11 @@ fun CommentScreen(
                     val vm = screenViewModel
                     when {
                         vm == null || (vm.commentItems.isEmpty() && vm.isLoading) -> PicaLoadingIndicator()
+                        vm.commentItems.isEmpty() && vm.loadFailed -> {
+                            TextButton(onClick = vm::retryComments, modifier = Modifier.align(Alignment.Center)) {
+                                Text("加载失败，点击重试")
+                            }
+                        }
                         vm.commentItems.isEmpty() -> PicaEmptyState(message = "No comments")
                         else -> {
                             LazyColumn(
@@ -316,25 +339,31 @@ fun CommentScreen(
                                             }
                                         },
                                         onLike = { vm.Q(index) },
-                                        onHide = { pendingAction = CommentAction(CommentActionKind.Hide, index) },
-                                        onTop = { pendingAction = CommentAction(CommentActionKind.Top, index) },
-                                        onDirty = { pendingAction = CommentAction(CommentActionKind.Dirty, index) },
-                                        onReport = { pendingAction = CommentAction(CommentActionKind.Report, index) },
+                                        onHide = { pendingAction = actionFor(CommentActionKind.Hide, index) },
+                                        onTop = { pendingAction = actionFor(CommentActionKind.Top, index) },
+                                        onDirty = { pendingAction = actionFor(CommentActionKind.Dirty, index) },
+                                        onReport = { pendingAction = actionFor(CommentActionKind.Report, index) },
                                         onLoadMoreReplies = { vm.N(index) },
                                         onReplyLike = { replyIndex -> vm.g(index, replyIndex) },
                                         onReplyHide = { replyIndex ->
-                                            pendingAction = CommentAction(CommentActionKind.Hide, index, replyIndex)
+                                            pendingAction = actionFor(CommentActionKind.Hide, index, replyIndex)
                                         },
                                         onReplyReport = { replyIndex ->
-                                            pendingAction = CommentAction(CommentActionKind.Report, index, replyIndex)
+                                            pendingAction = actionFor(CommentActionKind.Report, index, replyIndex)
                                         },
                                         onReplyDirty = { replyIndex ->
-                                            pendingAction = CommentAction(CommentActionKind.Dirty, index, replyIndex)
+                                            pendingAction = actionFor(CommentActionKind.Dirty, index, replyIndex)
                                         },
                                     )
                                 }
                                 if (vm.isLoading) {
                                     item(key = "loading") { ListLoadingFooter() }
+                                } else if (vm.loadFailed) {
+                                    item(key = "retry") {
+                                        TextButton(onClick = vm::retryComments, modifier = Modifier.fillMaxWidth()) {
+                                            Text("加载失败，点击重试")
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -365,9 +394,9 @@ fun ReaderCommentSidebar(
         }
     }
 
-    LaunchedEffect(enabled, screenViewModel?.commentItems?.size, screenViewModel?.isLoading) {
+    LaunchedEffect(enabled, screenViewModel?.commentItems?.size, screenViewModel?.isLoading, screenViewModel?.loadFailed) {
         val vm = screenViewModel ?: return@LaunchedEffect
-        onHasContentChanged(enabled && (vm.isLoading || vm.commentItems.isNotEmpty()))
+        onHasContentChanged(enabled && (vm.isLoading || vm.loadFailed || vm.commentItems.isNotEmpty()))
     }
 
     RememberListLoadMore(
@@ -376,6 +405,7 @@ fun ReaderCommentSidebar(
             !comicId.isNullOrBlank() &&
             screenViewModel?.commentItems?.isNotEmpty() == true &&
             screenViewModel?.isLoading == false &&
+            screenViewModel?.loadFailed == false &&
             screenViewModel?.hasMore == true,
     ) {
         screenViewModel?.let { vm ->
@@ -392,6 +422,9 @@ fun ReaderCommentSidebar(
             when {
                 !enabled -> Box(modifier = Modifier.fillMaxSize())
                 vm == null || (vm.commentItems.isEmpty() && vm.isLoading) -> PicaLoadingIndicator()
+                vm.commentItems.isEmpty() && vm.loadFailed -> {
+                    TextButton(onClick = vm::retryComments) { Text("加载失败，点击重试") }
+                }
                 vm.commentItems.isEmpty() -> Box(modifier = Modifier.fillMaxSize())
                 else -> LazyColumn(
                     state = listState,
@@ -430,6 +463,12 @@ fun ReaderCommentSidebar(
                     }
                     if (vm.isLoading) {
                         item(key = "reader_comment_loading") { ListLoadingFooter() }
+                    } else if (vm.loadFailed) {
+                        item(key = "reader_comment_retry") {
+                            TextButton(onClick = vm::retryComments, modifier = Modifier.fillMaxWidth()) {
+                                Text("加载失败，点击重试")
+                            }
+                        }
                     }
                 }
             }
@@ -1036,8 +1075,9 @@ private enum class CommentActionKind {
 
 private data class CommentAction(
     val kind: CommentActionKind,
-    val rootIndex: Int,
-    val replyIndex: Int = -1,
+    val rootId: String,
+    val replyId: String?,
+    val generation: Long,
 )
 
 @Composable

@@ -191,7 +191,8 @@ fun ComicListScreen(
         val vm = screenViewModel
         RememberListLoadMore(
             state = listState,
-            enabled = vm?.comics?.isNotEmpty() == true && !vm.isLoading && vm.hasMore,
+            enabled = vm?.comics?.isNotEmpty() == true && !vm.isLoading && vm.hasMore &&
+                !vm.requiresLoadMoreAction && !vm.loadFailed,
         ) {
             vm?.loadData()
         }
@@ -389,7 +390,14 @@ fun ComicListScreen(
                     }
 
                     comics.isEmpty() -> {
-                        item(key = "empty") { PicaEmptyState(message = if (isDownloaded) "暂无下载" else "暂无漫画") }
+                        item(key = "empty") {
+                            PicaEmptyState(message = when {
+                                screenViewModel?.loadFailed == true -> "漫画加载失败"
+                                screenViewModel?.hasMore == true -> "当前页面没有可显示的漫画"
+                                isDownloaded -> "暂无下载"
+                                else -> "暂无漫画"
+                            })
+                        }
                     }
 
                     else -> {
@@ -450,6 +458,18 @@ fun ComicListScreen(
 
                 if (!inPreview && screenViewModel?.isLoading == true && comics.isNotEmpty()) {
                     item(key = "footer") { ListLoadingFooter() }
+                }
+                if (!inPreview && screenViewModel != null &&
+                    (screenViewModel.requiresLoadMoreAction || screenViewModel.loadFailed)) {
+                    item(key = "continue_loading") {
+                        TextButton(
+                            onClick = screenViewModel::continueLoading,
+                            enabled = !screenViewModel.isLoading,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(if (screenViewModel.loadFailed) "加载失败，点击重试" else "继续查找漫画")
+                        }
+                    }
                 }
             }
         }

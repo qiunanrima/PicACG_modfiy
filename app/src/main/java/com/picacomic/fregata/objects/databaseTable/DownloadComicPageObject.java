@@ -13,6 +13,9 @@ public class DownloadComicPageObject extends SugarRecord {
     String mediaOriginalName;
     String mediaPath;
     String storageFolder;
+    // One-based chapter page number from the API; zero is an unknown legacy order.
+    int pageOrder;
+    long downloadedBytes;
 
     public DownloadComicPageObject() {
     }
@@ -50,7 +53,29 @@ public class DownloadComicPageObject extends SugarRecord {
         this.mediaFileServer = downloadComicPageObject.getMediaFileServer();
         this.mediaOriginalName = downloadComicPageObject.getMediaOriginalName();
         this.mediaPath = downloadComicPageObject.getMediaPath();
-        this.storageFolder = downloadComicPageObject.getStorageFolder();
+        if (downloadComicPageObject.getStorageFolder() != null && !downloadComicPageObject.getStorageFolder().isEmpty()) {
+            this.storageFolder = downloadComicPageObject.getStorageFolder();
+            this.downloadedBytes = downloadComicPageObject.getDownloadedBytes();
+        }
+        if (downloadComicPageObject.getPageOrder() > 0) {
+            this.pageOrder = downloadComicPageObject.getPageOrder();
+        }
+    }
+
+    public int getPageOrder() {
+        return this.pageOrder;
+    }
+
+    public long getDownloadedBytes() {
+        return this.downloadedBytes;
+    }
+
+    public void setDownloadedBytes(long downloadedBytes) {
+        this.downloadedBytes = downloadedBytes;
+    }
+
+    public void setPageOrder(int pageOrder) {
+        this.pageOrder = pageOrder;
     }
 
     public String getComicId() {

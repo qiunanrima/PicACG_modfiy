@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- This preference file also contains the account password, token and PIN. -->
+    <exclude domain="sharedpref" path="PICACOMIC_FREGATA.xml" />
+    <exclude domain="sharedpref" path="PICACOMIC_FREGATA.xml.bak" />
+</full-backup-content>

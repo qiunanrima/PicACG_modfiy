@@ -54,6 +54,8 @@ class ProfileViewModel(application: Application) : AndroidViewModel(application)
     private var profileCall: Call<GeneralResponse<UserProfileResponse>>? = null
     private var punchInCall: Call<GeneralResponse<PunchInResponse>>? = null
     private var hasRequestedProfile = false
+    private var profileStatusDate: String? = null
+    private var punchInAfterProfileLoad = false
 
     fun loadProfile(force: Boolean = false) {
         if (userProfile == null) {
@@ -73,10 +75,15 @@ class ProfileViewModel(application: Application) : AndroidViewModel(application)
             ) {
                 if (call.isCanceled) return
 
+                val autoPunchIn = punchInAfterProfileLoad
+                punchInAfterProfileLoad = false
+                var shouldPunchIn = false
                 if (response.code() == 200) {
                     val fetchedProfile = response.body()?.data?.user
                     if (fetchedProfile != null) {
                         applyProfile(fetchedProfile)
+                        profileStatusDate = today()
+                        shouldPunchIn = autoPunchIn && !fetchedProfile.isPunched
                         avatarPreviewUri = null
                     } else if (userProfile == null) {
                         loadCachedProfile()
@@ -89,10 +96,12 @@ class ProfileViewModel(application: Application) : AndroidViewModel(application)
                 }
 
                 isLoading = false
+                if (shouldPunchIn) punchIn()
             }
 
             override fun onFailure(call: Call<GeneralResponse<UserProfileResponse>>, t: Throwable) {
                 if (call.isCanceled) return
+                punchInAfterProfileLoad = false
                 emitNetworkError()
                 if (userProfile == null) {
                     loadCachedProfile()
@@ -110,7 +119,7 @@ class ProfileViewModel(application: Application) : AndroidViewModel(application)
 
     fun punchIn() {
         if (isPunchingIn) return
-        if (userProfile?.isPunched == true) return
+        if (profileStatusDate == today() && userProfile?.isPunched == true) return
 
         punchInCall?.cancel()
         isPunchingIn = true
@@ -123,6 +132,7 @@ class ProfileViewModel(application: Application) : AndroidViewModel(application)
                 if (call.isCanceled) return
 
                 if (response.code() == 200 && response.body()?.data != null) {
+                    profileStatusDate = today()
                     setPunchedInLocally()
                     emitFirstPunchInSuccess()
                 } else {
@@ -141,12 +151,11 @@ class ProfileViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun punchInIfNeeded() {
-        if (isPunchingIn) return
-        if (userProfile == null) {
-            loadCachedProfile()
-        }
-        if (userProfile?.isPunched == true) return
-        punchIn()
+        if (isPunchingIn || punchInAfterProfileLoad) return
+        if (profileStatusDate == today() && userProfile?.isPunched == true) return
+        // Persisted isPunched has no date. Ask the server before skipping today's request.
+        punchInAfterProfileLoad = true
+        loadProfile(force = true)
     }
 
     fun onAvatarCropped(localUri: String) {
@@ -199,11 +208,13 @@ class ProfileViewModel(application: Application) : AndroidViewModel(application)
 
     private fun emitFirstPunchInSuccess() {
         val prefs = context.getSharedPreferences(PREFS_NAME, 0)
-        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+        val today = today()
         if (prefs.getString(KEY_PUNCH_IN_SUCCESS_SHOWN_DATE, "") == today) return
         prefs.edit().putString(KEY_PUNCH_IN_SUCCESS_SHOWN_DATE, today).apply()
         hasPendingPunchInSuccess = true
     }
+
+    private fun today(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
 
     private fun loadCachedProfile() {
         val cached = e.B(context)

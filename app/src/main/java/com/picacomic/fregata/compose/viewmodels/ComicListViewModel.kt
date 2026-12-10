@@ -57,6 +57,7 @@ class ComicListViewModel(application: Application) : AndroidViewModel(applicatio
     companion object {
         private const val DEFAULT_PAGE_LIMIT = 40
         private const val FILTER_COUNT = 8
+        private const val MAX_CONSECUTIVE_EMPTY_PAGES = 3
     }
 
     var comics by mutableStateOf<List<ComicListObject>>(emptyList())
@@ -98,6 +99,12 @@ class ComicListViewModel(application: Application) : AndroidViewModel(applicatio
         private set
 
     var hasMore by mutableStateOf(true)
+        private set
+
+    var requiresLoadMoreAction by mutableStateOf(false)
+        private set
+
+    var loadFailed by mutableStateOf(false)
         private set
 
     var favouriteSortingIndex by mutableIntStateOf(0)
@@ -144,6 +151,8 @@ class ComicListViewModel(application: Application) : AndroidViewModel(applicatio
     private var currentRequest: ComicListRequest? = null
     private val loadedPages = sortedMapOf<Int, List<ComicListObject>>()
     private val locations = mutableMapOf<ComicListObject, Pair<Int, Int>>()
+    private var consecutiveEmptyPages = 0
+    private var pendingPage: Pair<Int, Boolean>? = null
     var jumpEvent by mutableIntStateOf(0)
         private set
 
@@ -165,6 +174,8 @@ class ComicListViewModel(application: Application) : AndroidViewModel(applicatio
         firstLoadedPage = loadedPages.firstKey()
         page = loadedPages.lastKey() + 1
         hasMore = page <= totalPage
+        consecutiveEmptyPages = if (items.isEmpty()) consecutiveEmptyPages + 1 else 0
+        requiresLoadMoreAction = hasMore && consecutiveEmptyPages >= MAX_CONSECUTIVE_EMPTY_PAGES
         if (replace) jumpEvent++
     }
 
@@ -246,12 +257,33 @@ class ComicListViewModel(application: Application) : AndroidViewModel(applicatio
             resetState()
         }
 
-        if (isLoading || !hasMore) return
+        if (isLoading || !hasMore || requiresLoadMoreAction || loadFailed) return
         requestPage(request, page)
+    }
+
+    fun continueLoading() {
+        if (isLoading) return
+        consecutiveEmptyPages = 0
+        requiresLoadMoreAction = false
+        loadFailed = false
+        val retry = pendingPage
+        val request = currentRequest ?: return
+        if (retry != null) requestPage(request, retry.first, retry.second) else loadData()
+    }
+
+    private fun completePageLoad(success: Boolean) {
+        isLoading = false
+        loadFailed = !success
+        if (success) pendingPage = null
+        // Scan only a bounded batch when filters leave no rows to scroll through.
+        if (success && comics.isEmpty() && hasMore && !requiresLoadMoreAction) {
+            currentRequest?.let { requestPage(it, page) }
+        }
     }
 
     private fun requestPage(request: ComicListRequest, number: Int, replace: Boolean = false) {
         if (isLoading) return
+        pendingPage = number to replace
         when (request.category) {
             "CATEGORY_RANDOM" -> fetchRandom()
             "CATEGORY_RECENT_VIEW" -> loadRecentView(number, replace)
@@ -268,7 +300,11 @@ class ComicListViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun jumpToPage(targetPage: Int) {
+        if (isLoading) return
         val request = currentRequest ?: return
+        consecutiveEmptyPages = 0
+        requiresLoadMoreAction = false
+        loadFailed = false
         requestPage(request, targetPage.coerceIn(1, totalPage.coerceAtLeast(1)), replace = true)
     }
 
@@ -386,9 +422,14 @@ class ComicListViewModel(application: Application) : AndroidViewModel(applicatio
                 call: Call<GeneralResponse<ComicListResponse>>,
                 response: Response<GeneralResponse<ComicListResponse>>
             ) {
-                if (call.isCanceled) return
+                if (call.isCanceled || call !== currentCall) return
                 if (response.code() == 200) {
                     val paging = response.body()?.data?.comics
+                    if (paging == null) {
+                        emitNetworkError()
+                        completePageLoad(false)
+                        return
+                    }
                     val docs = (paging?.docs ?: emptyList()).filterNot(::isComicBlocked)
                     pageLimit = paging?.limit ?: pageLimit
                     totalPage = paging?.pages ?: 1
@@ -396,13 +437,13 @@ class ComicListViewModel(application: Application) : AndroidViewModel(applicatio
                 } else {
                     emitHttpError(response.code(), safeErrorBody(response))
                 }
-                isLoading = false
+                completePageLoad(response.code() == 200)
             }
 
             override fun onFailure(call: Call<GeneralResponse<ComicListResponse>>, t: Throwable) {
-                if (call.isCanceled) return
+                if (call.isCanceled || call !== currentCall) return
                 emitNetworkError()
-                isLoading = false
+                completePageLoad(false)
             }
         })
     }
@@ -421,7 +462,7 @@ class ComicListViewModel(application: Application) : AndroidViewModel(applicatio
                 call: Call<GeneralResponse<ComicRandomListResponse>>,
                 response: Response<GeneralResponse<ComicRandomListResponse>>
             ) {
-                if (call.isCanceled) return
+                if (call.isCanceled || call !== currentCall) return
                 if (response.code() == 200) {
                     comics = (response.body()?.data?.comics ?: emptyList()).filterNot(::isComicBlocked)
                     hasMore = false
@@ -430,19 +471,20 @@ class ComicListViewModel(application: Application) : AndroidViewModel(applicatio
                 } else {
                     emitHttpError(response.code(), safeErrorBody(response))
                 }
-                isLoading = false
+                completePageLoad(response.code() == 200)
             }
 
             override fun onFailure(call: Call<GeneralResponse<ComicRandomListResponse>>, t: Throwable) {
-                if (call.isCanceled) return
+                if (call.isCanceled || call !== currentCall) return
                 emitNetworkError()
-                isLoading = false
+                completePageLoad(false)
             }
         })
     }
 
     private fun loadRecentView(number: Int, replace: Boolean) {
         isLoading = true
+        var succeeded = false
         try {
             val records = DbComicViewRecordObject.findWithQuery(
                 DbComicViewRecordObject::class.java,
@@ -472,14 +514,16 @@ class ComicListViewModel(application: Application) : AndroidViewModel(applicatio
             totalPage = totalPagesFromCount(totalCount)
             val filtered = loaded.filterNot(::isComicBlocked)
             acceptPage(number, filtered, replace)
+            succeeded = true
         } catch (_: Exception) {
             emitNetworkError()
         }
-        isLoading = false
+        completePageLoad(succeeded)
     }
 
     private fun loadDownloaded(number: Int, replace: Boolean) {
         isLoading = true
+        var succeeded = false
         try {
             val records = DbComicDetailObject.findWithQuery(
                 DbComicDetailObject::class.java,
@@ -498,14 +542,16 @@ class ComicListViewModel(application: Application) : AndroidViewModel(applicatio
             totalPage = totalPagesFromCount(totalCount)
             val filtered = loaded.filterNot(::isComicBlocked)
             acceptPage(number, filtered, replace)
+            succeeded = true
         } catch (_: Exception) {
             emitNetworkError()
         }
-        isLoading = false
+        completePageLoad(succeeded)
     }
 
     private fun loadDownloading(number: Int, replace: Boolean) {
         isLoading = true
+        var succeeded = false
         try {
             val records = DbComicDetailObject.findWithQuery(
                 DbComicDetailObject::class.java,
@@ -533,13 +579,15 @@ class ComicListViewModel(application: Application) : AndroidViewModel(applicatio
                 downloadingProgressText + loadedProgress
             }
             acceptPage(number, filtered, replace)
+            succeeded = true
         } catch (_: Exception) {
             emitNetworkError()
         }
-        isLoading = false
+        completePageLoad(succeeded)
     }
 
     private fun resetState() {
+        pendingPage = null
         currentCall?.cancel()
         comics = emptyList()
         downloadingProgressText = emptyMap()
@@ -550,6 +598,9 @@ class ComicListViewModel(application: Application) : AndroidViewModel(applicatio
         loadedPages.clear()
         locations.clear()
         hasMore = true
+        consecutiveEmptyPages = 0
+        requiresLoadMoreAction = false
+        loadFailed = false
         isLoading = false
     }
 

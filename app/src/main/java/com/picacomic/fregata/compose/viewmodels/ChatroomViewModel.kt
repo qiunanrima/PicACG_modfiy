@@ -148,6 +148,7 @@ class ChatroomViewModel(application: Application) : AndroidViewModel(application
     private var updateTitleCall: Call<RegisterResponse>? = null
     private var socket: Socket? = null
     private var initializedUrl: String? = null
+    @Volatile private var sessionGeneration = 0
     private var aiRunnable: Runnable? = null
     private var maxMessageSize = e.W(app).coerceAtLeast(1)
 
@@ -215,13 +216,37 @@ class ChatroomViewModel(application: Application) : AndroidViewModel(application
 
     fun start(roomUrl: String?) {
         val safeUrl = roomUrl?.takeIf { it.isNotBlank() } ?: DEFAULT_CHATROOM_URL
-        if (initializedUrl == safeUrl) return
+        if (initializedUrl == safeUrl && (socket != null || isLoading)) return
+        leavePage()
         initializedUrl = safeUrl
         loadCachedProfile()
         loadBlacklist()
-        cd {
-            connect(safeUrl)
-        }
+        cd()
+    }
+
+    fun leavePage() {
+        sessionGeneration++
+        initializedUrl = null
+        profileCall?.cancel()
+        profileCall = null
+        updateTitleCall?.cancel()
+        updateTitleCall = null
+        isLoading = false
+        stopAiTalk()
+        disconnect()
+        mainHandler.removeCallbacksAndMessages(null)
+    }
+
+    fun reconnect() {
+        if (isConnected) return
+        val url = initializedUrl ?: return
+        leavePage()
+        start(url)
+    }
+
+    private fun connectIfNeeded() {
+        val url = initializedUrl ?: return
+        if (socket == null && userProfile != null) connect(url)
     }
 
     fun updateInput(value: String) {
@@ -593,24 +618,30 @@ class ChatroomViewModel(application: Application) : AndroidViewModel(application
                 response: Response<GeneralResponse<UserProfileResponse>>,
             ) {
                 if (call.isCanceled) return
+                isLoading = false
                 if (response.code() == 200) {
                     val profile = response.body()?.data?.user
                     if (profile != null) {
                         userProfile = profile
                         e.i(app, gson.toJson(profile))
                     }
-                    onReady?.invoke()
+                    if (userProfile != null) {
+                        if (onReady != null) onReady() else connectIfNeeded()
+                    } else {
+                        emitNetworkError()
+                    }
                 } else {
                     emitHttpError(response.code(), safeErrorBody(response))
                 }
-                isLoading = false
             }
 
             override fun onFailure(call: Call<GeneralResponse<UserProfileResponse>>, t: Throwable) {
                 if (call.isCanceled) return
                 emitNetworkError()
-                onReady?.invoke()
                 isLoading = false
+                if (userProfile != null) {
+                    if (onReady != null) onReady() else connectIfNeeded()
+                }
             }
         })
     }
@@ -728,7 +759,7 @@ class ChatroomViewModel(application: Application) : AndroidViewModel(application
             IO.socket(DEFAULT_CHATROOM_URL, options)
         }
         socket?.apply {
-            on("connect") {
+            onForSession("connect") {
                 post {
                     isConnected = true
                     userProfile?.let { profile ->
@@ -736,20 +767,20 @@ class ChatroomViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
             }
-            on("disconnect") {
+            onForSession("disconnect") {
                 post {
                     isConnected = false
                     onlineCount = ""
                     connectionNotice = null
                 }
             }
-            on("broadcast_message") { args -> handleChatMessage(args, 0) }
-            on("broadcast_ads") { args -> handleChatMessage(args, 11) }
-            on("broadcast_image") { args -> handleChatMessage(args, 1) }
-            on("broadcast_audio") { args -> handleChatMessage(args, 2) }
-            on("got_private_message") { args ->
-                val json = args.firstJsonObject() ?: return@on
-                val message = parseMessage(json, 3) ?: return@on
+            onForSession("broadcast_message") { args -> handleChatMessage(args, 0) }
+            onForSession("broadcast_ads") { args -> handleChatMessage(args, 11) }
+            onForSession("broadcast_image") { args -> handleChatMessage(args, 1) }
+            onForSession("broadcast_audio") { args -> handleChatMessage(args, 2) }
+            onForSession("got_private_message") { args ->
+                val json = args.firstJsonObject() ?: return@onForSession
+                val message = parseMessage(json, 3) ?: return@onForSession
                 post {
                     message.to = com.picacomic.fregata.objects.ChatroomToObject(
                         json.optString("name"),
@@ -760,31 +791,31 @@ class ChatroomViewModel(application: Application) : AndroidViewModel(application
                     emitToast("${message.name.orEmpty()}: ${message.message.orEmpty()}")
                 }
             }
-            on("new_connection") { args ->
+            onForSession("new_connection") { args ->
                 post {
                     onlineCount = args.firstJsonObject()?.optString("connections").orEmpty()
                     connectionNotice = "一位绅士加入了对话"
                     connectionEvent = android.os.SystemClock.elapsedRealtime()
                 }
             }
-            on("connection_close") { args ->
+            onForSession("connection_close") { args ->
                 post {
                     onlineCount = args.firstJsonObject()?.optString("connections").orEmpty()
                     connectionNotice = "一位绅士离开了对话"
                     connectionEvent = android.os.SystemClock.elapsedRealtime()
                 }
             }
-            on("receive_notification") { args ->
+            onForSession("receive_notification") { args ->
                 val notice = args.firstJsonObject()?.optString("message").orEmpty()
                 if (notice.isNotBlank()) parseMessage(JSONObject().put("message", notice), SYSTEM_NOTICE)?.let { message -> post { addMessage(message) } }
             }
-            on("kick") { args ->
+            onForSession("kick") { args ->
                 val notice = args.firstJsonObject()?.optString("message").orEmpty()
                 emitToast(notice.ifBlank { "你已离开聊天室" })
                 disconnect()
             }
-            on("set_profile") { args ->
-                val json = args.firstJsonObject() ?: return@on
+            onForSession("set_profile") { args ->
+                val json = args.firstJsonObject() ?: return@onForSession
                 post {
                     userProfile?.let { profile ->
                         json.optString("name").takeIf { it.isNotBlank() }?.let(profile::setName)
@@ -795,14 +826,14 @@ class ChatroomViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
             }
-            on("change_character_icon") { args ->
+            onForSession("change_character_icon") { args ->
                 val character = args.firstJsonObject()?.optString("character").orEmpty()
                 if (character.isNotBlank()) {
                     post { userProfile?.character = character }
                 }
             }
-            on("change_title") { args ->
-                val json = args.firstJsonObject() ?: return@on
+            onForSession("change_title") { args ->
+                val json = args.firstJsonObject() ?: return@onForSession
                 post {
                     val userId = json.optString("user_id")
                     val title = json.optString("title")
@@ -812,6 +843,15 @@ class ChatroomViewModel(application: Application) : AndroidViewModel(application
                 }
             }
             connect()
+        }
+    }
+
+    private fun Socket.onForSession(event: String, listener: (Array<Any>) -> Unit) {
+        val source = this
+        on(event) { args ->
+            post {
+                if (socket === source) listener(args)
+            }
         }
     }
 
@@ -955,7 +995,14 @@ class ChatroomViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun post(block: () -> Unit) {
-        mainHandler.post(block)
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            val generation = sessionGeneration
+            mainHandler.post {
+                if (sessionGeneration == generation) block()
+            }
+        }
     }
 
     private fun disconnect() {
@@ -968,10 +1015,7 @@ class ChatroomViewModel(application: Application) : AndroidViewModel(application
     }
 
     override fun onCleared() {
-        profileCall?.cancel()
-        updateTitleCall?.cancel()
-        stopAiTalk()
-        disconnect()
+        leavePage()
         super.onCleared()
     }
 

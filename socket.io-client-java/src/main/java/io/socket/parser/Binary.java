@@ -6,7 +6,9 @@ import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -83,6 +85,46 @@ public class Binary {
        return packet;
     }
 
+    static void validateAttachments(Packet packet) {
+        Set<Integer> indices = new HashSet<Integer>();
+        collectAttachments(packet.data, packet.attachments, indices);
+        if (indices.size() != packet.attachments) {
+            throw new DecodingException("attachment count does not match payload");
+        }
+    }
+
+    private static int placeholderIndex(JSONObject data, int count) {
+        Object value = data.opt(KEY_NUM);
+        if (!(value instanceof Number)) {
+            throw new DecodingException("invalid attachment index");
+        }
+        double number = ((Number) value).doubleValue();
+        int index = ((Number) value).intValue();
+        if (number != index || index < 0 || index >= count) {
+            throw new DecodingException("invalid attachment index");
+        }
+        return index;
+    }
+
+    private static void collectAttachments(Object data, int count, Set<Integer> indices) {
+        if (data instanceof JSONArray) {
+            JSONArray array = (JSONArray) data;
+            for (int i = 0; i < array.length(); i++) {
+                collectAttachments(array.opt(i), count, indices);
+            }
+        } else if (data instanceof JSONObject) {
+            JSONObject object = (JSONObject) data;
+            if (object.optBoolean(KEY_PLACEHOLDER)) {
+                indices.add(placeholderIndex(object, count));
+            } else {
+                Iterator<?> keys = object.keys();
+                while (keys.hasNext()) {
+                    collectAttachments(object.opt((String) keys.next()), count, indices);
+                }
+            }
+        }
+    }
+
     private static Object _reconstructPacket(Object data, byte[][] buffers) {
         if (data instanceof JSONArray) {
             JSONArray _data = (JSONArray)data;
@@ -99,8 +141,7 @@ public class Binary {
         } else if (data instanceof JSONObject) {
             JSONObject _data = (JSONObject)data;
             if (_data.optBoolean(KEY_PLACEHOLDER)) {
-                int num = _data.optInt(KEY_NUM, -1);
-                return num >= 0 && num < buffers.length ? buffers[num] : null;
+                return buffers[placeholderIndex(_data, buffers.length)];
             }
             Iterator<?> iterator = _data.keys();
             while (iterator.hasNext()) {

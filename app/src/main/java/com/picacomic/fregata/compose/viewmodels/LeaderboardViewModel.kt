@@ -40,20 +40,21 @@ class LeaderboardViewModel(application: Application) : AndroidViewModel(applicat
 
     fun loadPopular(time: String = popularTime, force: Boolean = false) {
         if (!force && time == popularTime && popularComics.isNotEmpty()) return
-        if (isLoadingPopular) return
+        if (isLoadingPopular && time == popularTime) return
 
+        popularCall?.cancel()
+        if (time != popularTime) popularComics.clear()
         popularTime = time
         isLoadingPopular = true
 
         val context = getApplication<Application>()
-        popularCall?.cancel()
         popularCall = d(context).dO().a(e.z(context), time, "VC")
         popularCall?.enqueue(object : Callback<GeneralResponse<LeaderboardResponse>> {
             override fun onResponse(
                 call: Call<GeneralResponse<LeaderboardResponse>>,
                 response: Response<GeneralResponse<LeaderboardResponse>>
             ) {
-                if (call.isCanceled) return
+                if (call.isCanceled || call !== popularCall) return
                 if (response.code() == 200) {
                     popularComics.clear()
                     response.body()?.data?.comics?.let { popularComics.addAll(it) }
@@ -64,7 +65,7 @@ class LeaderboardViewModel(application: Application) : AndroidViewModel(applicat
             }
 
             override fun onFailure(call: Call<GeneralResponse<LeaderboardResponse>>, t: Throwable) {
-                if (call.isCanceled) return
+                if (call.isCanceled || call !== popularCall) return
                 emitNetworkError()
                 isLoadingPopular = false
             }

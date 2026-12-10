@@ -82,6 +82,7 @@ class AnonymousChatViewModel(application: Application) : AndroidViewModel(applic
     private val connectListener = Emitter.Listener {
         runOnMain {
             isSocketConnected = true
+            isMatching = false
             if (!isMatched) {
                 statusText = "Welcome"
             }
@@ -105,6 +106,7 @@ class AnonymousChatViewModel(application: Application) : AndroidViewModel(applic
     private val disconnectListener = Emitter.Listener {
         runOnMain {
             isSocketConnected = false
+            isMatching = false
             if (!isMatched) {
                 statusText = "匿名聊天室已断开"
             }
@@ -133,6 +135,15 @@ class AnonymousChatViewModel(application: Application) : AndroidViewModel(applic
         bH()
     }
 
+    fun leavePage() {
+        profileCall?.cancel()
+        profileCall = null
+        isLoadingProfile = false
+        s(disconnect = true)
+        mainHandler.removeCallbacksAndMessages(null)
+        J("Welcome")
+    }
+
     fun updateNameDraft(value: String) {
         nameDraft = value.take(50)
     }
@@ -143,6 +154,11 @@ class AnonymousChatViewModel(application: Application) : AndroidViewModel(applic
 
     fun reconnect() {
         if (isSocketConnected) return
+        if (!initialized) {
+            start()
+            return
+        }
+        isMatching = false
         statusText = "正在连接匿名聊天室"
         socket?.disconnect()
         socket?.connect()
@@ -214,6 +230,10 @@ class AnonymousChatViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun cc() {
+        if (socket?.connected() != true) {
+            reconnect()
+            return
+        }
         val currentUser = userProfile
         val currentUserId = currentUser?.userId
         if (currentUser == null || currentUserId.isNullOrBlank()) {
@@ -230,6 +250,7 @@ class AnonymousChatViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun j(roomId: String, message: String) {
+        if (socket?.connected() != true) return
         val currentUser = userProfile
         val currentUserId = currentUser?.userId
         if (currentUser == null || currentUserId.isNullOrBlank()) return
@@ -244,21 +265,23 @@ class AnonymousChatViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun s(disconnect: Boolean) {
-        val currentUserId = userProfile?.userId ?: return
-        val action = AnonymousChatActionDataObject(
-            "LEAVE_MATCHING",
-            null,
-            AnonymousChatDataObject(null, currentUserId, null, null, null)
-        )
-        socket?.emit(EVENT_ACTION, gson.toJson(action, AnonymousChatActionDataObject::class.java))
+        val currentSocket = socket
+        val currentUserId = userProfile?.userId
+        if (!currentUserId.isNullOrBlank() && currentSocket?.connected() == true) {
+            val action = AnonymousChatActionDataObject(
+                "LEAVE_MATCHING",
+                null,
+                AnonymousChatDataObject(null, currentUserId, null, null, null)
+            )
+            currentSocket.emit(EVENT_ACTION, gson.toJson(action, AnonymousChatActionDataObject::class.java))
+        }
+        isMatching = false
         if (disconnect) {
-            socket?.disconnect()
-            socket?.off(EVENT_ACTION, actionListener)
-            socket?.off(EVENT_RESPONSE, responseListener)
-            socket?.off(EVENT_CONNECT, connectListener)
-            socket?.off(EVENT_CONNECT_ERROR, connectErrorListener)
-            socket?.off(EVENT_CONNECT_TIMEOUT, connectErrorListener)
-            socket?.off(EVENT_DISCONNECT, disconnectListener)
+            socket = null
+            initialized = false
+            isSocketConnected = false
+            currentSocket?.off()
+            currentSocket?.disconnect()
         }
     }
 
@@ -349,14 +372,23 @@ class AnonymousChatViewModel(application: Application) : AndroidViewModel(applic
             forceNew = true
         }
         socket = runCatching { IO.socket(SOCKET_URL, options) }.getOrNull()
-        socket?.on(EVENT_ACTION, actionListener)
-        socket?.on(EVENT_RESPONSE, responseListener)
-        socket?.on(EVENT_CONNECT, connectListener)
-        socket?.on(EVENT_CONNECT_ERROR, connectErrorListener)
-        socket?.on(EVENT_CONNECT_TIMEOUT, connectErrorListener)
-        socket?.on(EVENT_DISCONNECT, disconnectListener)
+        socket?.onForSession(EVENT_ACTION, actionListener)
+        socket?.onForSession(EVENT_RESPONSE, responseListener)
+        socket?.onForSession(EVENT_CONNECT, connectListener)
+        socket?.onForSession(EVENT_CONNECT_ERROR, connectErrorListener)
+        socket?.onForSession(EVENT_CONNECT_TIMEOUT, connectErrorListener)
+        socket?.onForSession(EVENT_DISCONNECT, disconnectListener)
         statusText = "正在连接匿名聊天室"
         socket?.connect()
+    }
+
+    private fun Socket.onForSession(event: String, listener: Emitter.Listener) {
+        val source = this
+        on(event) { args ->
+            runOnMain {
+                if (initialized && socket === source) listener.call(*args)
+            }
+        }
     }
 
     private fun emitMessage(message: String) {
@@ -373,8 +405,7 @@ class AnonymousChatViewModel(application: Application) : AndroidViewModel(applic
     }
 
     override fun onCleared() {
-        profileCall?.cancel()
-        s(disconnect = true)
+        leavePage()
         super.onCleared()
     }
 }

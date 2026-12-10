@@ -15,7 +15,6 @@ import androidx.localbroadcastmanager.content.LocalBroadcastManager
 import com.picacomic.fregata.b.d
 import com.picacomic.fregata.objects.ComicEpisodeObject
 import com.picacomic.fregata.objects.ComicPageObject
-import com.picacomic.fregata.objects.databaseTable.DbComicDetailObject
 import com.picacomic.fregata.objects.databaseTable.DownloadComicEpisodeObject
 import com.picacomic.fregata.objects.databaseTable.DownloadComicPageObject
 import com.picacomic.fregata.objects.responses.DataClass.ComicEpisodeResponse.ComicEpisodeResponse
@@ -23,6 +22,7 @@ import com.picacomic.fregata.objects.responses.DataClass.ComicPageResponse.Comic
 import com.picacomic.fregata.objects.responses.GeneralResponse
 import com.picacomic.fregata.services.DownloadService
 import com.picacomic.fregata.utils.b
+import com.picacomic.fregata.utils.ComicDownloadState
 import com.picacomic.fregata.utils.c
 import com.picacomic.fregata.utils.e
 import com.picacomic.fregata.utils.f
@@ -85,8 +85,17 @@ class ComicDownloadViewModel(application: Application) : AndroidViewModel(applic
     private val nv = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action != DownloadService.tN) return
+            if (intent.getStringExtra("COMIC_ID") != comicId ||
+                !ComicDownloadState.isCurrent(comicId, intent.getLongExtra("DOWNLOAD_GENERATION", -1L))) return
             val comicName = intent.getStringExtra("COMIC_NAME").orEmpty()
             val episodeId = intent.getStringExtra("EPISODE_ID").orEmpty()
+            if (intent.getBooleanExtra("DOWNLOAD_FAILED", false)) {
+                if (b.ay(comicId, episodeId)?.status != 3) return
+                refreshDownloadState()
+                episodeProgress = episodeProgress - episodeId
+                progressText = "下载中断，可重新选择章节重试"
+                return
+            }
             val episodeTitle = intent.getStringExtra("EPISODE_TITLE").orEmpty()
             val current = intent.getIntExtra("PROGRESS_CURRENT", 0)
             val total = intent.getIntExtra("PROGRESS_TOTAL", 1)
@@ -97,6 +106,7 @@ class ComicDownloadViewModel(application: Application) : AndroidViewModel(applic
     fun init(comicId: String, title: String?) {
         if (this.comicId == comicId && episodes.isNotEmpty()) {
             cP()
+            refreshDownloadState()
             return
         }
         this.comicId = comicId
@@ -109,6 +119,7 @@ class ComicDownloadViewModel(application: Application) : AndroidViewModel(applic
         nu = false
         progressText = ""
         episodeProgress = emptyMap()
+        recoverAbandonedDownloads(comicId)
         cP()
         bH()
     }
@@ -139,11 +150,12 @@ class ComicDownloadViewModel(application: Application) : AndroidViewModel(applic
                     return
                 }
                 if (response.code() == 200) {
+                    recoverAbandonedDownloads(targetComicId)
                     val paging = response.body()?.data?.eps
                     val docs = paging?.docs.orEmpty().map { episode ->
                         val dbEpisode = b.ay(targetComicId, episode.episodeId)
                         when (dbEpisode?.status) {
-                            1, 2, 3 -> episode.setStatus(1)
+                            1, 2 -> episode.setStatus(1)
                             4 -> episode.setStatus(2)
                             else -> episode.setStatus(0)
                         }
@@ -175,6 +187,7 @@ class ComicDownloadViewModel(application: Application) : AndroidViewModel(applic
 
     fun C(index: Int) {
         if (index !in episodes.indices) return
+        refreshDownloadState()
         if (episodes[index].status == 1 || episodes[index].status == 2) {
             return
         }
@@ -183,6 +196,7 @@ class ComicDownloadViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun toggleSelectAll() {
+        refreshDownloadState()
         val selectableEpisodes = episodes.filter { it.status != 1 && it.status != 2 }
         if (selectableEpisodes.isEmpty()) return
         val shouldSelectAll = selectableEpisodes.any { !it.isSelected }
@@ -209,15 +223,6 @@ class ComicDownloadViewModel(application: Application) : AndroidViewModel(applic
             }
         }
         if (selectedCount > 0) {
-            val targetComicId = comicId
-            val dbComicDetailObjectAw: DbComicDetailObject? = targetComicId?.let { b.aw(it) }
-            if (dbComicDetailObjectAw != null) {
-                dbComicDetailObjectAw.downloadStatus = 1
-                dbComicDetailObjectAw.downloadedAt = System.currentTimeMillis()
-                dbComicDetailObjectAw.save()
-            } else {
-                f.D("ComicDownloadFragment", "Some ERROR must occur as DbComicDetailObject must NOT be null!")
-            }
             episodes = episodes.toList()
             emitMessage("已加入下载队列")
         } else if (skippedCount > 0) {
@@ -227,21 +232,66 @@ class ComicDownloadViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun J(index: Int): Boolean {
-        val targetComicId = comicId ?: return false
-        val episode = episodes.getOrNull(index) ?: return false
-        val episodeId = episode.episodeId ?: return false
-        val dbEpisode = b.ay(targetComicId, episodeId)
-        if (dbEpisode != null) {
-            return false
+        synchronized(ComicDownloadState.LOCK) {
+            val targetComicId = comicId ?: return false
+            val episode = episodes.getOrNull(index) ?: return false
+            val episodeId = episode.episodeId ?: return false
+            recoverAbandonedDownloads(targetComicId)
+            val dbEpisode = b.ay(targetComicId, episodeId)
+            if (dbEpisode != null && ComicDownloadState.hasTask(targetComicId, episodeId, dbEpisode.id)) return false
+            if (dbEpisode != null && dbEpisode.status != 3) return false
+            if (dbEpisode == null) {
+                DownloadComicEpisodeObject(targetComicId, episode, 1).save()
+            } else {
+                dbEpisode.status = 1
+                dbEpisode.save()
+            }
+            b.aw(targetComicId)?.apply {
+                downloadStatus = 1
+                downloadedAt = System.currentTimeMillis()
+                save()
+            }
+            f.E("ComicDownloadFragment", "Start Download Service")
+            val intent = Intent(getApplication<Application>(), DownloadService::class.java).apply {
+                putExtra("COMIC_ID", targetComicId)
+                putExtra("EPISODE_ID", episodeId)
+            }
+            DownloadService.startDownload(getApplication<Application>(), intent)
+            if (b.ay(targetComicId, episodeId)?.status == 3) {
+                refreshDownloadState()
+                emitMessage("无法启动下载，请重新选择章节重试")
+                return false
+            }
+            return true
         }
-        DownloadComicEpisodeObject(targetComicId, episode, 1).save()
-        f.E("ComicDownloadFragment", "Start Download Service")
-        val intent = Intent(getApplication<Application>(), DownloadService::class.java).apply {
-            putExtra("COMIC_ID", targetComicId)
-            putExtra("EPISODE_ID", episodeId)
+    }
+
+    private fun refreshDownloadState() {
+        val targetComicId = comicId ?: return
+        recoverAbandonedDownloads(targetComicId)
+        episodes.forEach { episode ->
+            episode.setStatus(when (b.ay(targetComicId, episode.episodeId)?.status) {
+                1, 2 -> 1
+                4 -> 2
+                else -> 0
+            })
         }
-        DownloadService.startDownload(getApplication<Application>(), intent)
-        return true
+        episodes = episodes.toList()
+    }
+
+    private fun recoverAbandonedDownloads(targetComicId: String) {
+        synchronized(ComicDownloadState.LOCK) {
+            val unfinished = DownloadComicEpisodeObject.find(
+                DownloadComicEpisodeObject::class.java,
+                "comic_id = ? and (status = ? or status = ?)", targetComicId, "1", "2"
+            ).orEmpty()
+            unfinished.forEach { episode ->
+                if (ComicDownloadState.shouldRecover(targetComicId, episode.episodeId, episode.id, episode.status)) {
+                    episode.status = 3
+                    episode.save()
+                }
+            }
+        }
     }
 
     fun loadEpisodePages(index: Int, page: Int = 1, reset: Boolean = true) {
@@ -276,21 +326,27 @@ class ComicDownloadViewModel(application: Application) : AndroidViewModel(applic
 
     fun cO() {
         val targetComicId = comicId ?: return
-        val dbComicDetailObjectAw = b.aw(targetComicId) ?: return
-        dbComicDetailObjectAw.downloadStatus = 0
-        dbComicDetailObjectAw.downloadedAt = 0L
-        dbComicDetailObjectAw.save()
-
-        val downloadedEpisodes = DownloadComicEpisodeObject.find(
-            DownloadComicEpisodeObject::class.java,
-            "comic_id = ?",
-            targetComicId
-        )
-        downloadedEpisodes?.forEach {
-            g.g(File(c.ec(), it.episodeId))
-            it.delete()
+        synchronized(ComicDownloadState.LOCK) {
+            ComicDownloadState.invalidate(targetComicId)
+            b.aw(targetComicId)?.apply {
+                downloadStatus = 0
+                downloadedAt = 0L
+                save()
+            }
+            val downloadedEpisodes = DownloadComicEpisodeObject.find(
+                DownloadComicEpisodeObject::class.java, "comic_id = ?", targetComicId
+            ).orEmpty()
+            val pageRecords = DownloadComicPageObject.find(
+                DownloadComicPageObject::class.java, "comic_id = ?", targetComicId
+            ).orEmpty()
+            val folders = pageRecords.mapNotNull { page ->
+                page.storageFolder?.takeIf { it.isNotBlank() }?.let { File(it, page.episodeId) }
+            }.toMutableSet()
+            downloadedEpisodes.forEach { folders.add(File(c.ec(), it.episodeId)) }
+            folders.forEach { g.g(it) }
+            downloadedEpisodes.forEach { it.delete() }
+            DownloadComicPageObject.deleteAll(DownloadComicPageObject::class.java, "comic_id = ?", targetComicId)
         }
-        DownloadComicPageObject.deleteAll(DownloadComicPageObject::class.java, "comic_id = ?", targetComicId)
         episodes.forEach {
             it.setSelected(false)
             it.setStatus(0)
@@ -323,9 +379,15 @@ class ComicDownloadViewModel(application: Application) : AndroidViewModel(applic
         current: Int,
         total: Int
     ) {
+        val targetComicId = comicId ?: return
+        val stored = b.ay(targetComicId, episodeId) ?: return
+        if (stored.status != 1 && stored.status != 2 && stored.status != 4) {
+            refreshDownloadState()
+            return
+        }
         val index = episodes.indexOfFirst { it.episodeId.equals(episodeId, ignoreCase = true) }
         if (index >= 0) {
-            if (current == total) {
+            if (stored.status == 4) {
                 episodes[index].setStatus(2)
                 episodeProgress = episodeProgress - episodeId
                 if (episodeTitle.isNotBlank()) {

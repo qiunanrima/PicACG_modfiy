@@ -3,6 +3,7 @@ package com.picacomic.fregata.activities
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.setValue
@@ -10,7 +11,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.picacomic.fregata.utils.ThemeColorHelper
 import com.picacomic.fregata.compose.PicaComposeTheme
@@ -76,7 +77,15 @@ class PopupActivity : BaseActivity() {
     @Composable
     private fun PopupSettingsHost(onBack: () -> Unit) {
         val settingsViewModel: SettingsViewModel = viewModel()
-        var page by remember { mutableStateOf(PopupSettingsPage.Settings) }
+        var page by rememberSaveable { mutableStateOf(PopupSettingsPage.Settings) }
+
+        BackHandler {
+            if (page == PopupSettingsPage.Settings) {
+                onBack()
+            } else {
+                page = PopupSettingsPage.Settings
+            }
+        }
 
         LaunchedEffect(Unit) {
             settingsViewModel.loadSettings()

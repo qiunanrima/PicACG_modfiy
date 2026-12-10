@@ -24,6 +24,14 @@ interface DiskCache {
     @ExperimentalCoilApi
     val maxSize: Long
 
+    /**
+     * Update the maximum size in bytes without replacing the cache or interrupting open snapshots.
+     * The limit changes immediately; excess entries are removed on the cleanup dispatcher.
+     * Files held by open snapshots are deleted only after those snapshots are closed.
+     */
+    @ExperimentalCoilApi
+    fun updateMaxSize(maxSize: Long)
+
     /** The directory where the cache stores its data. */
     @ExperimentalCoilApi
     val directory: Path

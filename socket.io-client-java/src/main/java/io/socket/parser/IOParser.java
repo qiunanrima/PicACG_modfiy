@@ -89,14 +89,26 @@ final public class IOParser implements Parser {
 
         @Override
         public void add(String obj) {
-            Packet packet = decodeString(obj);
+            Packet packet;
+            try {
+                if (this.reconstructor != null) {
+                    throw new DecodingException("got plaintext data while reconstructing a packet");
+                }
+                packet = decodeString(obj);
+                if (BINARY_EVENT == packet.type || BINARY_ACK == packet.type) {
+                    Binary.validateAttachments(packet);
+                }
+            } catch (DecodingException e) {
+                this.clearReconstructor();
+                throw e;
+            }
             if (BINARY_EVENT == packet.type || BINARY_ACK == packet.type) {
-                this.reconstructor = new BinaryReconstructor(packet);
-
-                if (this.reconstructor.reconPack.attachments == 0) {
+                if (packet.attachments == 0) {
                     if (this.onDecodedCallback != null) {
                         this.onDecodedCallback.call(packet);
                     }
+                } else {
+                    this.reconstructor = new BinaryReconstructor(packet);
                 }
             } else {
                 if (this.onDecodedCallback != null) {
@@ -107,38 +119,61 @@ final public class IOParser implements Parser {
 
         @Override
         public void add(byte[] obj) {
-            if (this.reconstructor == null) {
-                throw new RuntimeException("got binary data when not reconstructing a packet");
-            } else {
-                Packet packet = this.reconstructor.takeBinaryData(obj);
-                if (packet != null) {
-                    this.reconstructor = null;
-                    if (this.onDecodedCallback != null) {
-                        this.onDecodedCallback.call(packet);
-                    }
+            Packet packet;
+            try {
+                if (obj == null || this.reconstructor == null) {
+                    throw new DecodingException("got binary data when not reconstructing a packet");
+                }
+                packet = this.reconstructor.takeBinaryData(obj);
+            } catch (DecodingException e) {
+                this.clearReconstructor();
+                throw e;
+            }
+            if (packet != null) {
+                this.reconstructor = null;
+                if (this.onDecodedCallback != null) {
+                    this.onDecodedCallback.call(packet);
                 }
             }
         }
 
         private static Packet decodeString(String str) {
+            if (str == null || str.isEmpty()) {
+                throw new DecodingException("empty packet");
+            }
+            try {
+                return decodeStringPacket(str);
+            } catch (NumberFormatException | IndexOutOfBoundsException e) {
+                throw new DecodingException("invalid packet header");
+            }
+        }
+
+        private static boolean isDigit(char value) {
+            return value >= '0' && value <= '9';
+        }
+
+        private static Packet decodeStringPacket(String str) {
             int i = 0;
             int length = str.length();
 
-            Packet<Object> p = new Packet<>(Character.getNumericValue(str.charAt(0)));
+            Packet<Object> p = new Packet<>(str.charAt(0) - '0');
 
             if (p.type < 0 || p.type > types.length - 1) {
                 throw new DecodingException("unknown packet type " + p.type);
             }
 
             if (BINARY_EVENT == p.type || BINARY_ACK == p.type) {
-                if (!str.contains("-") || length <= i + 1) {
+                int end = str.indexOf('-', 1);
+                if (end <= 1) {
                     throw new DecodingException("illegal attachments");
                 }
-                StringBuilder attachments = new StringBuilder();
-                while (str.charAt(++i) != '-') {
-                    attachments.append(str.charAt(i));
+                for (int index = 1; index < end; index++) {
+                    if (!isDigit(str.charAt(index))) {
+                        throw new DecodingException("illegal attachments");
+                    }
                 }
-                p.attachments = Integer.parseInt(attachments.toString());
+                p.attachments = Integer.parseInt(str.substring(1, end));
+                i = end;
             }
 
             if (length > i + 1 && '/' == str.charAt(i + 1)) {
@@ -157,12 +192,12 @@ final public class IOParser implements Parser {
 
             if (length > i + 1){
                 Character next = str.charAt(i + 1);
-                if (Character.getNumericValue(next) > -1) {
+                if (isDigit(next)) {
                     StringBuilder id = new StringBuilder();
                     while (true) {
                         ++i;
                         char c = str.charAt(i);
-                        if (Character.getNumericValue(c) < 0) {
+                        if (!isDigit(c)) {
                             --i;
                             break;
                         }
@@ -180,14 +215,18 @@ final public class IOParser implements Parser {
             if (length > i + 1){
                 try {
                     str.charAt(++i);
-                    p.data = new JSONTokener(str.substring(i)).nextValue();
+                    JSONTokener tokener = new JSONTokener(str.substring(i));
+                    p.data = tokener.nextValue();
+                    if (tokener.nextClean() != 0) {
+                        throw new DecodingException("invalid trailing payload");
+                    }
                 } catch (JSONException e) {
                     logger.log(Level.WARNING, "An error occured while retrieving data from JSONTokener", e);
                     throw new DecodingException("invalid payload");
                 }
-                if (!isPayloadValid(p.type, p.data)) {
-                    throw new DecodingException("invalid payload");
-                }
+            }
+            if (!isPayloadValid(p.type, p.data)) {
+                throw new DecodingException("invalid payload");
             }
 
             if (logger.isLoggable(Level.FINE)) {
@@ -199,7 +238,7 @@ final public class IOParser implements Parser {
         private static boolean isPayloadValid(int type, Object payload) {
             switch (type) {
                 case Parser.CONNECT:
-                    return payload instanceof JSONObject;
+                    return payload == null || payload instanceof JSONObject;
                 case Parser.ERROR:
                     return payload instanceof String;
                 case Parser.DISCONNECT:
@@ -219,10 +258,15 @@ final public class IOParser implements Parser {
 
         @Override
         public void destroy() {
+            this.clearReconstructor();
+            this.onDecodedCallback = null;
+        }
+
+        private void clearReconstructor() {
             if (this.reconstructor != null) {
                 this.reconstructor.finishReconstruction();
+                this.reconstructor = null;
             }
-            this.onDecodedCallback = null;
         }
 
         @Override

@@ -106,6 +106,8 @@ import com.picacomic.fregata.objects.responses.DataClass.ComicEpisodeResponse.Co
 import com.picacomic.fregata.objects.responses.DataClass.ComicPageResponse.ComicPagesResponse
 import com.picacomic.fregata.objects.responses.GeneralResponse
 import com.picacomic.fregata.utils.b
+import com.picacomic.fregata.utils.ComicDownloadState
+import com.picacomic.fregata.utils.ComicPageStore
 import com.picacomic.fregata.utils.e
 import com.picacomic.fregata.utils.f
 import com.picacomic.fregata.utils.g
@@ -153,6 +155,8 @@ class ComicViewerActivity : BaseActivity(), com.picacomic.fregata.a_pkg.d {
     var loadedPageOffset: Int = 0
     var hasMovedPastFirstLoadedPage: Boolean = false
     var isLoading: Boolean = false
+    private var reloadAfterResume = false
+    private val warnedLegacyEpisodes = HashSet<String>()
     var isVolumeKeyPagingEnabled: Boolean = false
     var shouldRestoreRecordPosition: Boolean = false
     var shouldWarnMobileNetwork: Boolean = false
@@ -291,7 +295,7 @@ class ComicViewerActivity : BaseActivity(), com.picacomic.fregata.a_pkg.d {
         setContentView(readerRoot)
         enterReaderFullscreen()
 
-        if (bundle == null) {
+        run {
             this.comicViewerHostView = ComicViewerComposeHostView(this)
             findViewById<FrameLayout>(R.id.container).addView(
                 this.comicViewerHostView,
@@ -311,6 +315,7 @@ class ComicViewerActivity : BaseActivity(), com.picacomic.fregata.a_pkg.d {
             setupReaderCommentSidebar()
             a(this.comicViewerHostView)
             init()
+            restoreReaderState(bundle)
             bF()
             setupComposeControlsOverlay()
             bL()
@@ -319,7 +324,28 @@ class ComicViewerActivity : BaseActivity(), com.picacomic.fregata.a_pkg.d {
             enterReaderFullscreen()
             return
         }
-        finish()
+    }
+
+    private fun restoreReaderState(state: Bundle?) {
+        if (state == null || !state.containsKey("reader_page")) return
+        hq = state.getInt("reader_page_size", hq).coerceAtLeast(1)
+        episodeOrder = state.getInt("reader_episode", episodeOrder)
+        episodeTotal = state.getInt("reader_episode_total", episodeTotal)
+        loadedPageOffset = state.getInt("reader_page", 0).coerceAtLeast(0)
+        currentPage = loadedPageOffset % hq
+        currentPagingPage = bT()
+        totalPagingPages = currentPagingPage + 1
+        shouldRestoreRecordPosition = true
+        if (offlineMode && !hasLocalEpisode(episodeOrder)) {
+            localEpisodeOrders().firstOrNull()?.let {
+                episodeOrder = it
+                loadedPageOffset = 0
+                currentPage = 0
+                currentPagingPage = 0
+                totalPagingPages = 1
+                shouldRestoreRecordPosition = false
+            }
+        }
     }
 
     private fun enterReaderFullscreen() {
@@ -454,6 +480,7 @@ class ComicViewerActivity : BaseActivity(), com.picacomic.fregata.a_pkg.d {
         val dbComicViewRecordObjectAx = b.ax(this.comicId)
         if (dbComicViewRecordObjectAx != null && booleanExtra) {
             this.loadedPageOffset = dbComicViewRecordObjectAx.getPage()
+            this.currentPage = this.loadedPageOffset % hq
             this.episodeOrder = dbComicViewRecordObjectAx.getEpisodeOrder()
             this.episodeTotal = dbComicViewRecordObjectAx.getEpisodeTotal()
             this.currentPagingPage = bT()
@@ -479,9 +506,10 @@ class ComicViewerActivity : BaseActivity(), com.picacomic.fregata.a_pkg.d {
     }
 
     private fun openNextEpisode() {
-        if (episodeOrder < episodeTotal) {
-            episodeOrder++
-            b(episodeOrder, 0, true)
+        val next = if (offlineMode) localEpisodeOrders().firstOrNull { it > episodeOrder }
+            else (episodeOrder + 1).takeIf { it <= episodeTotal }
+        if (next != null) {
+            b(next, 0, true)
         } else {
             p(View.GONE)
             Toast.makeText(this, R.string.comic_viewer_no_more_episode, Toast.LENGTH_SHORT).show()
@@ -489,9 +517,10 @@ class ComicViewerActivity : BaseActivity(), com.picacomic.fregata.a_pkg.d {
     }
 
     private fun openPreviousEpisode() {
-        if (episodeOrder > 1) {
-            episodeOrder--
-            b(episodeOrder, 0, true)
+        val previous = if (offlineMode) localEpisodeOrders().lastOrNull { it < episodeOrder }
+            else (episodeOrder - 1).takeIf { it >= 1 }
+        if (previous != null) {
+            b(previous, 0, true)
         } else {
             q(View.GONE)
             Toast.makeText(this, R.string.comic_viewer_first_episode, Toast.LENGTH_SHORT).show()
@@ -606,7 +635,6 @@ class ComicViewerActivity : BaseActivity(), com.picacomic.fregata.a_pkg.d {
                                 selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
                             ),
                             onClick = {
-                                episodeOrder = order
                                 setReaderControlsVisibility(View.GONE)
                                 b(order, 0, true)
                             },
@@ -728,6 +756,10 @@ class ComicViewerActivity : BaseActivity(), com.picacomic.fregata.a_pkg.d {
         this.readerLandscapeCommentsEnabled = e.readerLandscapeComments(this)
         this.readerLandscapeCommentsOnLeft = e.readerLandscapeCommentsOnLeft(this)
         updateReaderCommentSidebarLayout()
+        if (reloadAfterResume) {
+            reloadAfterResume = false
+            bL()
+        }
     }
 
     // com.picacomic.fregata.activities.BaseActivity, androidx.fragment.app.FragmentActivity, android.app.Activity
@@ -739,7 +771,7 @@ class ComicViewerActivity : BaseActivity(), com.picacomic.fregata.a_pkg.d {
                     this.comicId,
                     bU() + this.currentPage,
                     title,
-                    this.episodeOrder,
+                    this.currentEpisode!!.getOrder(),
                     this.episodeTotal,
                     System.currentTimeMillis()
                 )
@@ -757,20 +789,17 @@ class ComicViewerActivity : BaseActivity(), com.picacomic.fregata.a_pkg.d {
 
     // androidx.appcompat.app.AppCompatActivity, androidx.fragment.app.FragmentActivity, android.app.Activity
     override fun onSaveInstanceState(bundle: Bundle) {
-        var title: String? = ""
-        if (this.currentEpisode != null && this.currentEpisode!!.getTitle() != null) {
-            title = this.currentEpisode!!.getTitle()
+        val displayedEpisode = currentEpisode
+        val savedPage = if (displayedEpisode != null) bU() + currentPage else loadedPageOffset
+        val savedEpisode = displayedEpisode?.order ?: episodeOrder
+        bundle.putInt("reader_episode", savedEpisode)
+        bundle.putInt("reader_episode_total", episodeTotal)
+        bundle.putInt("reader_page", savedPage)
+        bundle.putInt("reader_page_size", hq)
+        if (displayedEpisode != null) {
+            b.a(DbComicViewRecordObject(comicId, savedPage, displayedEpisode.title,
+                savedEpisode, episodeTotal, System.currentTimeMillis()))
         }
-        b.a(
-            DbComicViewRecordObject(
-                this.comicId,
-                bU() + this.currentPage,
-                title,
-                this.episodeOrder,
-                this.episodeTotal,
-                System.currentTimeMillis()
-            )
-        )
         f.D(TAG, "Save View Record: ")
         super.onSaveInstanceState(bundle)
     }
@@ -779,10 +808,16 @@ class ComicViewerActivity : BaseActivity(), com.picacomic.fregata.a_pkg.d {
     protected override fun onStop() {
         bP()
         if (this.comicPagesCall != null) {
+            reloadAfterResume = isLoading
             this.comicPagesCall!!.cancel()
+            comicPagesCall = null
+            isLoading = false
+            bC()
         }
         if (this.episodeListCall != null) {
             this.episodeListCall!!.cancel()
+            episodeListCall = null
+            loadingEpisodes = false
         }
         if (this.bottomPanelEnterAnimation != null) {
             this.bottomPanelEnterAnimation!!.cancel()
@@ -823,20 +858,8 @@ class ComicViewerActivity : BaseActivity(), com.picacomic.fregata.a_pkg.d {
     }
 
     fun j(i: Int): Boolean {
-        val listFind: MutableList<*>? =
-            DownloadComicEpisodeObject.find<DownloadComicEpisodeObject?>(
-                DownloadComicEpisodeObject::class.java,
-                "comic_id = ? and episode_order = ? and status != ?",
-                this.comicId,
-                i.toString() + "",
-                "0"
-            )
-        if (listFind != null && listFind.size > 0) {
-            f.D(TAG, "HAVE DOWNLOAD EP")
-            return true
-        }
-        f.D(TAG, "NO DOWNLOAD EP")
-        return false
+        val episode = findLocalEpisode(i) ?: return false
+        return episode.status == 4 && ComicPageStore.hasCompleteOrder(comicId, episode.episodeId, episode.total)
     }
 
     private fun hasLocalEpisode(order: Int): Boolean {
@@ -860,7 +883,7 @@ class ComicViewerActivity : BaseActivity(), com.picacomic.fregata.a_pkg.d {
 
     private fun findReadableLocalEpisode(order: Int): LocalEpisodeSnapshot? {
         val downloadedEpisode = findLocalEpisode(order)
-        if (downloadedEpisode != null) {
+        if (downloadedEpisode != null && countCachedPages(downloadedEpisode.episodeId) > 0) {
             return LocalEpisodeSnapshot(
                 episode = downloadedEpisode.getComicEpisodeObject(),
                 total = downloadedEpisode.getTotal()
@@ -901,6 +924,11 @@ class ComicViewerActivity : BaseActivity(), com.picacomic.fregata.a_pkg.d {
     }
 
     fun b(i: Int, i2: Int, z: Boolean) {
+        if (z) {
+            comicPagesCall?.cancel()
+            comicPagesCall = null
+            isLoading = false
+        }
         if ((this.offlineMode && hasLocalEpisode(i)) || j(i)) {
             c(i, i2, z)
         } else {
@@ -910,18 +938,29 @@ class ComicViewerActivity : BaseActivity(), com.picacomic.fregata.a_pkg.d {
 
     @Synchronized
     fun c(i: Int, i2: Int, z: Boolean) {
-        if (z) {
-            try {
-                bG()
-                this.pageList?.clear()
-            } catch (th: Throwable) {
-                throw th
-            }
-        }
         val localEpisode = findReadableLocalEpisode(i)
         if (localEpisode != null) {
+            // Cached blocks can be partial: continue after the last displayed page rather than
+            // silently skipping the missing tail of a block to the next API batch.
+            val blockOffset = if (z || pageList.isNullOrEmpty()) hq * i2 else bU() + pageList!!.size
+            if (!z && !pageList.isNullOrEmpty() && localEpisode.total > 0 && blockOffset >= localEpisode.total) return
+            val rows = ComicPageStore.loadBlock(comicId, localEpisode.episode.episodeId, blockOffset, hq).orEmpty()
+            if (rows.isEmpty()) {
+                if (!offlineMode) d(i, i2, z)
+                else Toast.makeText(this, "此页尚未缓存，请联网阅读或完成下载", Toast.LENGTH_SHORT).show()
+                return
+            }
+            if (offlineMode && ComicPageStore.hasLegacyOrder(comicId, localEpisode.episode.episodeId) &&
+                warnedLegacyEpisodes.add(localEpisode.episode.episodeId)) {
+                Toast.makeText(this, "旧下载缺少页序信息，联网完整下载可校正顺序", Toast.LENGTH_LONG).show()
+            }
+            if (z) {
+                bG()
+                pageList?.clear()
+            }
+            this.episodeOrder = i
             this.currentEpisode = localEpisode.episode
-            this.totalPages = localEpisode.total
+            this.totalPages = maxOf(localEpisode.total, blockOffset + rows.size)
             if (this.totalPages < hq) {
                 this.totalPagingPages = 1
             } else if (this.totalPages % hq == 0) {
@@ -929,30 +968,14 @@ class ComicViewerActivity : BaseActivity(), com.picacomic.fregata.a_pkg.d {
             } else {
                 this.totalPagingPages = (this.totalPages / hq) + 1
             }
-            var listFindWithQuery: MutableList<*>? = null
-            if (this.totalPagingPages > i2) {
-                listFindWithQuery = DownloadComicPageObject.findWithQuery<DownloadComicPageObject?>(
-                    DownloadComicPageObject::class.java,
-                    "SELECT * FROM download_comic_page_object WHERE comic_id = ? and episode_id = ? ORDER BY id ASC LIMIT ? OFFSET ?",
-                    this.comicId,
-                    this.currentEpisode!!.getEpisodeId(),
-                    hq.toString() + "",
-                    (hq * i2).toString() + ""
-                )
-                f.D(
-                    TAG,
-                    "SIZE = " + listFindWithQuery.size + "LIMIT = " + hq + " OFFSET = " + (hq * i2)
-                )
-                this.currentPagingPage = i2 + 1
-            }
+            this.currentPagingPage = (blockOffset + rows.size + hq - 1) / hq
             if (this.pageList == null) {
                 this.pageList = ArrayList<ComicPageObject?>()
             }
-            if (listFindWithQuery != null && listFindWithQuery.size > 0) {
+            if (rows.isNotEmpty()) {
                 val arrayList = ArrayList<ComicPageObject?>()
-                for (i3 in listFindWithQuery.indices) {
-                    val comicPageObject =
-                        (listFindWithQuery.get(i3) as DownloadComicPageObject).getComicPageObject()
+                for (row in rows) {
+                    val comicPageObject = row.getComicPageObject()
                     this.pageList!!.add(comicPageObject)
                     arrayList.add(comicPageObject)
                 }
@@ -975,6 +998,8 @@ class ComicViewerActivity : BaseActivity(), com.picacomic.fregata.a_pkg.d {
             if (this.offlineMode) {
                 bC()
                 Toast.makeText(this, getString(R.string.downloaded) + " 0", Toast.LENGTH_SHORT).show()
+            } else {
+                d(i, i2, z)
             }
         }
         logPagingState()
@@ -986,12 +1011,13 @@ class ComicViewerActivity : BaseActivity(), com.picacomic.fregata.a_pkg.d {
             return
         }
         f.D(TAG, "Call Comic Page ?")
-        if (i2 >= this.totalPagingPages || this.isLoading) {
+        if ((!z && i2 >= this.totalPagingPages) || this.isLoading) {
             return
         }
         this.isLoading = true
         C(getResources().getString(R.string.loading_comic_viewer))
         val dVar = com.picacomic.fregata.b.d(this)
+        val cacheGeneration = ComicDownloadState.generation(comicId)
         val i3 = i2 + 1
         f.D(TAG, "Request comic pages: comicId=${this.comicId} episode=$i page=$i3")
         this.comicPagesCall = dVar.dO().a(e.z(this), this.comicId, i, i3)
@@ -1002,11 +1028,12 @@ class ComicViewerActivity : BaseActivity(), com.picacomic.fregata.a_pkg.d {
                 call: Call<GeneralResponse<ComicPagesResponse?>?>,
                 response: Response<GeneralResponse<ComicPagesResponse?>?>
             ) {
+                if (call !== comicPagesCall || call.isCanceled || isDestroyed) return
                 if (response.code() == 200) {
                     val data = response.body()?.data
                     val pages = data?.getPages()
                     val docs = pages?.getDocs()
-                    if (pages != null && !docs.isNullOrEmpty()) {
+                    if (pages != null && !docs.isNullOrEmpty() && data.getEp() != null) {
                         hq = pages.getLimit().takeIf { it > 0 } ?: hq
                         if (z) {
                             this@ComicViewerActivity.bG()
@@ -1019,6 +1046,7 @@ class ComicViewerActivity : BaseActivity(), com.picacomic.fregata.a_pkg.d {
                         this@ComicViewerActivity.totalPagingPages =
                             pages.getPages()
                         this@ComicViewerActivity.currentEpisode = data.getEp()
+                        this@ComicViewerActivity.episodeOrder = data.getEp().order
                         if (this@ComicViewerActivity.pageList == null) {
                             this@ComicViewerActivity.pageList = ArrayList<ComicPageObject?>()
                         }
@@ -1028,7 +1056,9 @@ class ComicViewerActivity : BaseActivity(), com.picacomic.fregata.a_pkg.d {
                         this@ComicViewerActivity.persistCachedEpisodePages(
                             docs,
                             this@ComicViewerActivity.currentEpisode,
-                            this@ComicViewerActivity.totalPages
+                            this@ComicViewerActivity.totalPages,
+                            (pages.page - 1) * hq,
+                            cacheGeneration
                         )
                         this@ComicViewerActivity.logPagingState()
                         this@ComicViewerActivity.comicStatusChangeListener!!.a(
@@ -1043,7 +1073,7 @@ class ComicViewerActivity : BaseActivity(), com.picacomic.fregata.a_pkg.d {
                         this@ComicViewerActivity.o(this@ComicViewerActivity.pageList!!.size)
                         this@ComicViewerActivity.bI()
                     }
-                } else {
+                } else if (!fallbackDownloadedEpisode(i, i2, z)) {
                     try {
                         com.picacomic.fregata.b.c(
                             this@ComicViewerActivity,
@@ -1063,11 +1093,22 @@ class ComicViewerActivity : BaseActivity(), com.picacomic.fregata.a_pkg.d {
                 call: Call<GeneralResponse<ComicPagesResponse?>?>,
                 th: Throwable
             ) {
+                if (call !== comicPagesCall || call.isCanceled || isDestroyed) return
                 this@ComicViewerActivity.isLoading = false
                 th.printStackTrace()
+                fallbackDownloadedEpisode(i, i2, z)
                 this@ComicViewerActivity.bC()
             }
         })
+    }
+
+    private fun fallbackDownloadedEpisode(order: Int, batch: Int, reset: Boolean): Boolean {
+        val episode = findLocalEpisode(order) ?: return false
+        if (episode.status != 4) return false
+        val offset = if (reset || pageList.isNullOrEmpty()) hq * batch else bU() + pageList!!.size
+        if (ComicPageStore.loadBlock(comicId, episode.episodeId, offset, hq).isNullOrEmpty()) return false
+        c(order, batch, reset)
+        return true
     }
 
     fun bM() {
@@ -1081,6 +1122,7 @@ class ComicViewerActivity : BaseActivity(), com.picacomic.fregata.a_pkg.d {
         }
         this.isLoading = true
         C(getResources().getString(R.string.loading_comic_viewer))
+        val cacheGeneration = ComicDownloadState.generation(comicId)
         this.comicPagesCall =
             com.picacomic.fregata.b.d(this).dO().a(e.z(this), this.comicId, this.episodeOrder, bT())
         this.comicPagesCall!!.enqueue(object : Callback<GeneralResponse<ComicPagesResponse?>?> {
@@ -1090,6 +1132,7 @@ class ComicViewerActivity : BaseActivity(), com.picacomic.fregata.a_pkg.d {
                 call: Call<GeneralResponse<ComicPagesResponse?>?>,
                 response: Response<GeneralResponse<ComicPagesResponse?>?>
             ) {
+                if (call !== comicPagesCall || call.isCanceled || isDestroyed) return
                 if (response.code() == 200) {
                     val pages = response.body()?.data?.getPages()
                     val docs = pages?.getDocs()
@@ -1103,7 +1146,9 @@ class ComicViewerActivity : BaseActivity(), com.picacomic.fregata.a_pkg.d {
                         this@ComicViewerActivity.persistCachedEpisodePages(
                             docs,
                             this@ComicViewerActivity.currentEpisode,
-                            this@ComicViewerActivity.totalPages
+                            this@ComicViewerActivity.totalPages,
+                            (pages.page - 1) * hq,
+                            cacheGeneration
                         )
                         this@ComicViewerActivity.logPagingState()
                         this@ComicViewerActivity.comicStatusChangeListener!!.a(
@@ -1135,6 +1180,7 @@ class ComicViewerActivity : BaseActivity(), com.picacomic.fregata.a_pkg.d {
                 call: Call<GeneralResponse<ComicPagesResponse?>?>,
                 th: Throwable
             ) {
+                if (call !== comicPagesCall || call.isCanceled || isDestroyed) return
                 this@ComicViewerActivity.isLoading = false
                 th.printStackTrace()
                 this@ComicViewerActivity.bC()
@@ -1145,27 +1191,32 @@ class ComicViewerActivity : BaseActivity(), com.picacomic.fregata.a_pkg.d {
     private fun persistCachedEpisodePages(
         docs: ArrayList<ComicPageObject>,
         episode: ComicEpisodeObject?,
-        total: Int
+        total: Int,
+        pageOffset: Int,
+        cacheGeneration: Long
     ) {
         if (this.comicId.isNullOrBlank() || episode?.getEpisodeId().isNullOrBlank()) {
             return
         }
         try {
-            val existingEpisode = findLocalEpisode(episode!!.getOrder())
-            if (existingEpisode != null) {
-                existingEpisode.setTitle(episode.getTitle())
-                existingEpisode.setUpdatedAt(episode.getUpdatedAt())
-                existingEpisode.setTotal(total)
-                existingEpisode.save()
-            }
-            upsertCachedEpisode(episode, total)
-            docs.forEach { page ->
-                val media = page.getMedia()
-                if (page.getComicPageId().isNullOrBlank() || media == null) {
-                    return@forEach
+            synchronized(ComicDownloadState.LOCK) {
+                if (!ComicDownloadState.isCurrent(comicId, cacheGeneration)) return
+                val existingEpisode = findLocalEpisode(episode!!.getOrder())
+                if (existingEpisode != null) {
+                    existingEpisode.setTitle(episode.getTitle())
+                    existingEpisode.setUpdatedAt(episode.getUpdatedAt())
+                    existingEpisode.setTotal(total)
+                    existingEpisode.save()
                 }
-                if (b.az(this.comicId, page.getComicPageId()) == null) {
-                    b.a(DownloadComicPageObject(this.comicId, episode.getEpisodeId(), "", page))
+                upsertCachedEpisode(episode, total)
+                docs.forEachIndexed { index, page ->
+                    val media = page.getMedia()
+                    if (page.getComicPageId().isNullOrBlank() || media == null) {
+                        return@forEachIndexed
+                    }
+                    b.a(DownloadComicPageObject(this.comicId, episode.getEpisodeId(), "", page).apply {
+                        setPageOrder(pageOffset + index + 1)
+                    })
                 }
             }
         } catch (ex: Exception) {
@@ -1219,17 +1270,15 @@ class ComicViewerActivity : BaseActivity(), com.picacomic.fregata.a_pkg.d {
         this.isLoading = true
         val previousPagingPage = bT() - 1
         try {
-            val downloadedPages = DownloadComicPageObject.findWithQuery<DownloadComicPageObject?>(
-                DownloadComicPageObject::class.java,
-                "SELECT * FROM download_comic_page_object WHERE comic_id = ? and episode_id = ? ORDER BY id ASC LIMIT ? OFFSET ?",
+            val downloadedPages = ComicPageStore.loadBlock(
                 this.comicId,
                 this.currentEpisode!!.getEpisodeId(),
-                hq.toString(),
-                (hq * previousPagingPage).toString()
+                hq * previousPagingPage,
+                hq
             )
                 ?.filterIsInstance<DownloadComicPageObject>()
                 .orEmpty()
-            if (downloadedPages.isNotEmpty()) {
+            if (downloadedPages.size == hq) {
                 val previousPages = ArrayList<ComicPageObject?>()
                 downloadedPages.forEach { downloadedPage ->
                     previousPages.add(downloadedPage.getComicPageObject())
@@ -1242,6 +1291,8 @@ class ComicViewerActivity : BaseActivity(), com.picacomic.fregata.a_pkg.d {
                 this.comicStatusChangeListener!!.a(previousPages, this.loadedPageOffset, false, false)
                 o(this.pageList!!.size)
                 bI()
+            } else {
+                Toast.makeText(this, "前一段页面尚未缓存，请联网阅读或完成下载", Toast.LENGTH_SHORT).show()
             }
         } catch (ex: Exception) {
             ex.printStackTrace()
@@ -1280,6 +1331,7 @@ class ComicViewerActivity : BaseActivity(), com.picacomic.fregata.a_pkg.d {
                     call: Call<GeneralResponse<ComicEpisodeResponse?>?>,
                     response: Response<GeneralResponse<ComicEpisodeResponse?>?>
                 ) {
+                    if (call !== episodeListCall || call.isCanceled || isDestroyed) return
                     loadingEpisodes = false
                     if (response.code() == 200) {
                         if (response.body()!!.data != null && response.body()!!.data!!.getEps() != null && response.body()!!.data!!.getEps()
@@ -1322,6 +1374,7 @@ class ComicViewerActivity : BaseActivity(), com.picacomic.fregata.a_pkg.d {
                     call: Call<GeneralResponse<ComicEpisodeResponse?>?>,
                     th: Throwable
                 ) {
+                    if (call !== episodeListCall || call.isCanceled || isDestroyed) return
                     loadingEpisodes = false
                     th.printStackTrace()
                     this@ComicViewerActivity.bC()
@@ -1335,42 +1388,13 @@ class ComicViewerActivity : BaseActivity(), com.picacomic.fregata.a_pkg.d {
         if (this.episodeList == null) {
             this.episodeList = ArrayList<ComicEpisodeObject?>()
         }
-        if (this.episodeList!!.isNotEmpty()) {
-            return
-        }
         try {
-            val cachedEpisodes = DbComicEpisodeObject.find(
-                DbComicEpisodeObject::class.java,
-                "comic_id = ?",
-                this.comicId
-            )
-                ?.filterIsInstance<DbComicEpisodeObject>()
-                ?.sortedBy { it.episodeOrder }
-                .orEmpty()
-            val downloadedEpisodes = if (cachedEpisodes.isEmpty()) {
-                DownloadComicEpisodeObject.find(
-                    DownloadComicEpisodeObject::class.java,
-                    "comic_id = ? and status != ?",
-                    this.comicId,
-                    "0"
-                )
-                    ?.filterIsInstance<DownloadComicEpisodeObject>()
-                    ?.sortedBy { it.episodeOrder }
-                    .orEmpty()
-            } else {
-                emptyList()
-            }
-            this.episodeTotal = if (cachedEpisodes.isNotEmpty()) cachedEpisodes.size else downloadedEpisodes.size
+            val localEpisodes = loadLocalEpisodeDirectory()
+            this.episodeTotal = maxOf(episodeTotal, localEpisodes.maxOfOrNull { it.order } ?: 0)
             this.currentEpisodePagingPage = 1
             this.totalEpisodePagingPages = 1
-            cachedEpisodes.forEach { episode ->
-                this.episodeList!!.add(episode.comicEpisodeObject.apply {
-                    setStatus(b.ay(this@ComicViewerActivity.comicId, episode.getEpisodeId())?.getStatus() ?: 0)
-                })
-            }
-            downloadedEpisodes.forEach { episode ->
-                this.episodeList!!.add(episode.comicEpisodeObject)
-            }
+            this.episodeList!!.clear()
+            this.episodeList!!.addAll(localEpisodes)
             refreshEpisodeDialog()
         } catch (ex: Exception) {
             ex.printStackTrace()
@@ -1380,30 +1404,28 @@ class ComicViewerActivity : BaseActivity(), com.picacomic.fregata.a_pkg.d {
     }
 
     private fun firstDownloadedEpisodeOrder(): Int {
+        return localEpisodeOrders().firstOrNull() ?: 0
+    }
+
+    private fun localEpisodeOrders(): List<Int> = loadLocalEpisodeDirectory()
+        .filter { hasLocalEpisode(it.order) }.map { it.order }.distinct().sorted()
+
+    private fun loadLocalEpisodeDirectory(): List<ComicEpisodeObject> {
         return try {
-            val cachedEpisodes = DbComicEpisodeObject.findWithQuery(
+            val cachedEpisodes = DbComicEpisodeObject.find(
                 DbComicEpisodeObject::class.java,
-                "SELECT * FROM db_comic_episode_object WHERE comic_id = ? ORDER BY episode_order ASC",
+                "comic_id = ?",
                 this.comicId
             )
                 ?.filterIsInstance<DbComicEpisodeObject>()
+                ?.map { it.comicEpisodeObject }
                 .orEmpty()
-            val firstCachedEpisode = cachedEpisodes.firstOrNull { episode ->
-                countCachedPages(episode.getEpisodeId()) > 0
-            }
-            firstCachedEpisode?.getEpisodeOrder() ?: run {
-                val downloadedEpisodes = DownloadComicEpisodeObject.findWithQuery(
-                    DownloadComicEpisodeObject::class.java,
-                    "SELECT * FROM download_comic_episode_object WHERE comic_id = ? and status != ? ORDER BY episode_order ASC LIMIT 1",
-                    this.comicId,
-                    "0"
-                )
-                    ?.filterIsInstance<DownloadComicEpisodeObject>()
-                    .orEmpty()
-                downloadedEpisodes.firstOrNull()?.getEpisodeOrder() ?: 0
-            }
+            val downloadedEpisodes = DownloadComicEpisodeObject.find(
+                DownloadComicEpisodeObject::class.java, "comic_id = ?", this.comicId
+            )?.filterIsInstance<DownloadComicEpisodeObject>()?.map { it.comicEpisodeObject }.orEmpty()
+            (cachedEpisodes + downloadedEpisodes).associateBy { it.order }.values.sortedBy { it.order }
         } catch (_: Exception) {
-            0
+            emptyList()
         }
     }
 

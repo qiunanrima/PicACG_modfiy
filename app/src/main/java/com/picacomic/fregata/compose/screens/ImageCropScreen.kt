@@ -35,11 +35,13 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.exifinterface.media.ExifInterface
 import com.picacomic.fregata.R
 import com.picacomic.fregata.compose.PicaComposeTheme
 import com.picacomic.fregata.utils.FileProviderHelper
 import com.picacomic.fregata.utils.f
 import java.io.FileOutputStream
+import java.io.IOException
 import kotlin.math.max
 import kotlin.math.min
 
@@ -456,8 +458,31 @@ class PicaCropImageView(context: Context) : View(context) {
             }
             options.inSampleSize = calculateInSampleSize(options, 2048, 2048)
             options.inJustDecodeBounds = false
-            return context.contentResolver.openInputStream(uri)?.use { stream ->
+            val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
                 BitmapFactory.decodeStream(stream, null, options)
+            } ?: return null
+            return try {
+                val exif = try {
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        ExifInterface(stream)
+                    }
+                } catch (_: IOException) {
+                    // Decodable images may have unsupported or damaged EXIF metadata.
+                    null
+                } ?: return decoded
+                val transform = Matrix().apply {
+                    if (exif.isFlipped) postScale(-1f, 1f)
+                    if (exif.rotationDegrees != 0) postRotate(exif.rotationDegrees.toFloat())
+                }
+                if (transform.isIdentity) {
+                    decoded
+                } else {
+                    Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, transform, true)
+                        .also { oriented -> if (oriented !== decoded) decoded.recycle() }
+                }
+            } catch (throwable: Throwable) {
+                decoded.recycle()
+                throw throwable
             }
         }
 

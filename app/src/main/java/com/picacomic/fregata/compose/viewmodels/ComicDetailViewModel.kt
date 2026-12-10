@@ -360,8 +360,8 @@ class ComicDetailViewModel(application: Application) : AndroidViewModel(applicat
 
     private fun mapDownloadStatus(status: Int?): Int {
         return when (status) {
-            1, 3 -> 1
-            2, 4 -> 2
+            1, 2 -> 1
+            4 -> 2
             else -> 0
         }
     }
@@ -479,11 +479,11 @@ class ComicDetailViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun loadDownloadedEpisodesOnly(comicId: String) {
-        val localEpisodes = loadCachedEpisodeDirectory(comicId)
-            .takeIf { it.isNotEmpty() }
-            ?: loadDownloadedEpisodeDirectory(comicId)
+        val localEpisodes = (loadCachedEpisodeDirectory(comicId) + loadDownloadedEpisodeDirectory(comicId))
+            .associateBy { it.order }
+            .values.sortedBy { it.order }
         episodes = syncEpisodeLocalState(comicId, localEpisodes)
-        episodeTotal = localEpisodes.size.takeIf { it > 0 } ?: comicDetail?.episodeCount ?: 0
+        episodeTotal = maxOf(comicDetail?.episodeCount ?: 0, localEpisodes.maxOfOrNull { it.order } ?: 0)
         hasMoreEpisodes = false
         nextEpisodePage = 1
     }
@@ -516,7 +516,7 @@ class ComicDetailViewModel(application: Application) : AndroidViewModel(applicat
                 comicId
             )
                 ?.filterIsInstance<DownloadComicEpisodeObject>()
-                ?.filter { episode -> episode.status != 0 || hasCachedPages(episode.episodeId) }
+                ?.filter { episode -> hasCachedPages(episode.episodeId) }
                 ?.sortedBy { it.episodeOrder }
                 ?.map { episode ->
                     episode.comicEpisodeObject.apply {

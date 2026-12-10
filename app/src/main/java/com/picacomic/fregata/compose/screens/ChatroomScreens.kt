@@ -25,6 +25,7 @@ import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.os.Build
 import android.speech.tts.TextToSpeech
+import android.util.Base64
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -115,11 +116,11 @@ import com.picacomic.fregata.compose.viewmodels.ChatroomViewModel
 import com.picacomic.fregata.objects.ChatMessageObject
 import com.picacomic.fregata.objects.ChatroomListObject
 import com.picacomic.fregata.objects.responses.ChatroomBlacklistObject
-import com.picacomic.fregata.utils.FileProviderHelper
 import com.picacomic.fregata.utils.e
 import com.picacomic.fregata.utils.g
 import com.picacomic.fregata.utils.views.AlertDialogCenter
 import java.io.IOException
+import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -384,11 +385,11 @@ private fun ChatroomContent(
         if (granted) audioController.startRecording() else Toast.makeText(context, "No Permission", Toast.LENGTH_SHORT).show()
     }
 
-    LaunchedEffect(roomUrl) {
-        if (!inPreview) {
-            viewModel.start(roomUrl)
-        }
-    }
+    ChatSessionLifecycleEffect(
+        session = if (inPreview) null else viewModel,
+        onStart = { viewModel.start(roomUrl) },
+        onLeave = viewModel::leavePage,
+    )
 
     DisposableEffect(audioController) {
         onDispose { audioController.release() }
@@ -418,6 +419,11 @@ private fun ChatroomContent(
     }
 
     Column(modifier = modifier) {
+        if (!inPreview && !viewModel.isConnected) {
+            TextButton(onClick = viewModel::reconnect, enabled = !viewModel.isLoading) {
+                Text(if (viewModel.isLoading) "正在加载聊天室资料" else "重新连接聊天室")
+            }
+        }
         if (viewModel.nightMode) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -505,7 +511,7 @@ private fun ChatroomContent(
             value = if (inPreview) "" else viewModel.input,
             onValueChange = viewModel::updateInput,
             onSend = viewModel::cr,
-            enabled = inPreview || viewModel.userProfile != null,
+            enabled = inPreview || (viewModel.userProfile != null && viewModel.isConnected),
             isPublicChannel = viewModel.isPublicChannel,
             onChannelChange = viewModel::updatePublicChannel,
             onEmojiClick = viewModel::appendEmoji,
@@ -1286,75 +1292,114 @@ private class ChatroomAudioController(
 ) {
     private var recorder: MediaRecorder? = null
     private var player: MediaPlayer? = null
+    private var recordingFile: File? = null
+    private var playbackFile: File? = null
     private var startedAt = 0L
     var isRecording by mutableStateOf(false)
         private set
 
     fun startRecording() {
         if (isRecording) return
+        releaseRecorder()
+        deleteRecordingFile()
         releasePlayer()
-        val output = FileProviderHelper.getAudioRecordFile(context).absolutePath
-        recorder = MediaRecorder().apply {
-            setAudioSource(MediaRecorder.AudioSource.MIC)
-            setOutputFormat(MediaRecorder.OutputFormat.THREE_GPP)
-            setOutputFile(output)
-            setAudioEncoder(MediaRecorder.AudioEncoder.AMR_NB)
-            try {
-                prepare()
-                start()
-                startedAt = System.currentTimeMillis()
-                isRecording = true
-                onToast(context.getString(R.string.chatroom_recording))
-            } catch (error: IOException) {
-                error.printStackTrace()
-                releaseRecorder()
-            } catch (error: RuntimeException) {
-                error.printStackTrace()
-                releaseRecorder()
-            }
+        try {
+            val output = File.createTempFile("chat_record_", ".3gp", context.cacheDir)
+            recordingFile = output
+            val next = MediaRecorder()
+            recorder = next
+            next.setAudioSource(MediaRecorder.AudioSource.MIC)
+            next.setOutputFormat(MediaRecorder.OutputFormat.THREE_GPP)
+            next.setOutputFile(output.absolutePath)
+            next.setAudioEncoder(MediaRecorder.AudioEncoder.AMR_NB)
+            next.prepare()
+            next.start()
+            startedAt = System.currentTimeMillis()
+            isRecording = true
+            onToast(context.getString(R.string.chatroom_recording))
+        } catch (_: IOException) {
+            recordingFailed()
+        } catch (_: RuntimeException) {
+            recordingFailed()
         }
     }
 
     fun stopRecording() {
         if (!isRecording) return
         val elapsed = System.currentTimeMillis() - startedAt
-        val output = FileProviderHelper.getAudioRecordFile(context).absolutePath
+        val output = recordingFile
+        var stopped = false
         try {
             recorder?.stop()
-        } catch (error: RuntimeException) {
-            error.printStackTrace()
+            stopped = true
+        } catch (_: RuntimeException) {
+            onToast("录音失败，请重试")
         } finally {
             releaseRecorder()
         }
-        if (elapsed >= 1000L) {
-            g.aB(output)?.takeIf { it.isNotBlank() }?.let(onRecorded)
+        try {
+            if (stopped && elapsed >= 1000L && output != null) {
+                val bytes = output.readBytes()
+                if (bytes.isNotEmpty()) onRecorded(Base64.encodeToString(bytes, Base64.DEFAULT))
+            }
+        } catch (_: IOException) {
+            onToast("读取录音失败，请重试")
+        } finally {
+            deleteRecordingFile()
         }
     }
 
     fun playBase64(audio: String) {
         if (audio.isBlank()) return
         releasePlayer()
-        val output = FileProviderHelper.getAudioRecordFile(context).absolutePath
-        g.G(audio, output)
-        player = MediaPlayer().apply {
-            try {
-                setDataSource(output)
-                prepare()
-                setOnCompletionListener { releasePlayer() }
-                start()
-            } catch (error: IOException) {
-                error.printStackTrace()
-                releasePlayer()
-            } catch (error: RuntimeException) {
-                error.printStackTrace()
-                releasePlayer()
+        try {
+            val bytes = Base64.decode(audio, Base64.DEFAULT)
+            require(bytes.isNotEmpty()) { "Empty audio" }
+            val output = File.createTempFile("chat_play_", ".3gp", context.cacheDir)
+            playbackFile = output
+            output.writeBytes(bytes)
+            val next = MediaPlayer()
+            player = next
+            next.setDataSource(output.absolutePath)
+            next.prepare()
+            next.setOnCompletionListener {
+                if (player === it) releasePlayer()
             }
+            next.setOnErrorListener { failedPlayer, _, _ ->
+                if (player === failedPlayer) {
+                    releasePlayer()
+                    onToast("语音损坏或无法播放")
+                }
+                true
+            }
+            next.start()
+        } catch (_: IOException) {
+            playbackFailed()
+        } catch (_: RuntimeException) {
+            playbackFailed()
         }
     }
 
     fun release() {
         releaseRecorder()
+        deleteRecordingFile()
         releasePlayer()
+    }
+
+    private fun recordingFailed() {
+        releaseRecorder()
+        deleteRecordingFile()
+        onToast("录音失败，请重试")
+    }
+
+    private fun playbackFailed() {
+        releasePlayer()
+        onToast("语音损坏或无法播放")
+    }
+
+    private fun deleteRecordingFile() {
+        recordingFile?.delete()
+        recordingFile = null
     }
 
     private fun releaseRecorder() {
@@ -1372,6 +1417,8 @@ private class ChatroomAudioController(
         } catch (_: Exception) {
         }
         player = null
+        playbackFile?.delete()
+        playbackFile = null
     }
 }
 

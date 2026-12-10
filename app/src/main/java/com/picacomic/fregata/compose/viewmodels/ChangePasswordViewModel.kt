@@ -70,17 +70,18 @@ class ChangePasswordViewModel(application: Application) : AndroidViewModel(appli
     fun submit() {
         if (isLoading || !canSubmit()) return
 
+        val submittedPassword = password
         isLoading = true
         changeCall?.cancel()
         changeCall = d(appContext).dO().a(
             e.z(appContext),
-            ChangePasswordBody(e.v(appContext), password)
+            ChangePasswordBody(e.v(appContext), submittedPassword)
         )
         changeCall?.enqueue(object : Callback<RegisterResponse> {
             override fun onResponse(call: Call<RegisterResponse>, response: Response<RegisterResponse>) {
                 if (call.isCanceled) return
                 if (response.code() == 200) {
-                    e.f(appContext, password)
+                    e.f(appContext, submittedPassword)
                     successEvent++
                 } else {
                     emitHttpError(response.code(), safeErrorBody(response))

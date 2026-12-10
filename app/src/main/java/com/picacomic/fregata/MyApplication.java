@@ -14,6 +14,7 @@ import coil.request.CachePolicy;
 import com.orm.SugarApp;
 import com.picacomic.fregata.b.b;
 import com.picacomic.fregata.utils.NetworkSecurityHelper;
+import com.picacomic.fregata.utils.DataUriMapper;
 import com.picacomic.fregata.utils.ThemeColorHelper;
 import com.picacomic.fregata.utils.d;
 import com.picacomic.fregata.utils.e;
@@ -29,6 +30,7 @@ public class MyApplication extends SugarApp implements ImageLoaderFactory {
     public static final String TAG = "MyApplication";
     private static MyApplication hk;
     private static Context mAppContext;
+    private static DiskCache coilDiskCache;
     private d hl;
     private int startedActivityCount;
     private boolean wasBackgrounded;
@@ -107,6 +109,9 @@ public class MyApplication extends SugarApp implements ImageLoaderFactory {
         if (mAppContext == null) {
             return;
         }
+        if (coilDiskCache != null) {
+            coilDiskCache.updateMaxSize(resolveCoilCacheMaxSizeBytes(mAppContext));
+        }
         Coil.setImageLoader((ImageLoaderFactory) () -> createCoilImageLoader(mAppContext));
     }
 
@@ -118,17 +123,28 @@ public class MyApplication extends SugarApp implements ImageLoaderFactory {
     private static ImageLoader createCoilImageLoader(Context context) {
         return new ImageLoader.Builder(context)
                 .components(new coil.ComponentRegistry.Builder()
+                        .add(new DataUriMapper(), String.class)
                         .add(com.picacomic.fregata.utils.ImageTimeoutRetry.INSTANCE).build())
                 .okHttpClient(createImageOkHttpClientBuilder(context).build())
-                .diskCache(() -> new DiskCache.Builder()
-                        .directory(new File(context.getCacheDir(), "coil_cache"))
-                        .maxSizeBytes(resolveCoilCacheMaxSizeBytes(context))
-                        .build())
+                .diskCache(() -> getCoilDiskCache(context))
                 .memoryCachePolicy(CachePolicy.ENABLED)
                 .diskCachePolicy(CachePolicy.ENABLED)
                 .networkCachePolicy(CachePolicy.ENABLED)
                 .respectCacheHeaders(false)
                 .build();
+    }
+
+    private static synchronized DiskCache getCoilDiskCache(Context context) {
+        long maxSizeBytes = resolveCoilCacheMaxSizeBytes(context);
+        if (coilDiskCache == null) {
+            coilDiskCache = new DiskCache.Builder()
+                    .directory(new File(context.getCacheDir(), "coil_cache"))
+                    .maxSizeBytes(maxSizeBytes)
+                    .build();
+        } else {
+            coilDiskCache.updateMaxSize(maxSizeBytes);
+        }
+        return coilDiskCache;
     }
 
     private static long resolveCoilCacheMaxSizeBytes(Context context) {

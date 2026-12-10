@@ -120,9 +120,11 @@ class LoginViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         if (isLoading) return
+        val submittedEmail = email
+        val submittedPassword = password
         isLoading = true
         signInCall?.cancel()
-        signInCall = d(appContext).dO().a(SignInBody(email, password))
+        signInCall = d(appContext).dO().a(SignInBody(submittedEmail, submittedPassword))
         signInCall?.enqueue(object : Callback<GeneralResponse<SignInResponse>> {
             override fun onResponse(
                 call: Call<GeneralResponse<SignInResponse>>,
@@ -130,8 +132,8 @@ class LoginViewModel(application: Application) : AndroidViewModel(application) {
             ) {
                 if (call.isCanceled) return
                 if (response.code() == 200) {
-                    e.e(appContext, email)
-                    e.f(appContext, password)
+                    e.e(appContext, submittedEmail)
+                    e.f(appContext, submittedPassword)
                     response.body()?.data?.getToken()?.let { token ->
                         e.h(appContext, token)
                     }

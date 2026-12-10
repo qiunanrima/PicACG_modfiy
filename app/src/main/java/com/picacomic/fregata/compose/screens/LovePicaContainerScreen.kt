@@ -30,8 +30,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,13 +52,40 @@ private sealed class LovePicaPage {
     data class PicaApp(val title: String, val link: String) : LovePicaPage()
 }
 
+private val lovePicaPageSaver = listSaver<LovePicaPage, String>(
+    save = { page ->
+        when (page) {
+            LovePicaPage.Directory -> listOf("directory")
+            LovePicaPage.AnonymousChat -> listOf("anonymous")
+            is LovePicaPage.Chatroom -> listOf("room", page.title, page.url.orEmpty())
+            is LovePicaPage.PicaApp -> listOf("app", page.title, page.link)
+            is LovePicaPage.ChatroomContainer -> listOf("rooms") + page.rooms.flatMap {
+                listOf(it.avatar.orEmpty(), it.title.orEmpty(), it.description.orEmpty(), it.url.orEmpty())
+            }
+        }
+    },
+    restore = { saved ->
+        when (saved.firstOrNull()) {
+            "anonymous" -> LovePicaPage.AnonymousChat
+            "room" -> LovePicaPage.Chatroom(saved[1], saved[2].ifBlank { null })
+            "app" -> LovePicaPage.PicaApp(saved[1], saved[2])
+            "rooms" -> LovePicaPage.ChatroomContainer(saved.drop(1).chunked(4).map {
+                com.picacomic.fregata.objects.ChatroomListObject(it[0], it[1], it[2], it[3])
+            })
+            else -> LovePicaPage.Directory
+        }
+    },
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LovePicaContainerScreen(
     onBack: () -> Unit
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
-    var page by remember { mutableStateOf<LovePicaPage>(LovePicaPage.Directory) }
+    var page by rememberSaveable(stateSaver = lovePicaPageSaver) {
+        mutableStateOf<LovePicaPage>(LovePicaPage.Directory)
+    }
 
     fun backToList() {
         page = LovePicaPage.Directory
